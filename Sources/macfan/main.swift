@@ -1,5 +1,6 @@
 import Foundation
 import MacFanSMC
+import MacFanUI
 
 // macfan: status/temps/dump monitoring plus privileged boost/auto/daemon.
 // Exit codes: 0 ok, 1 runtime error, 2 needs root, 64 usage error.
@@ -28,6 +29,8 @@ func usage() -> Never {
       auto [--fan I] [--json]         restore macOS control (root)
       daemon [--trigger 80] [--release 60] [--minutes 2] [--rpm max|N]
              [--interval 1] [--json-log] [--once]      auto-boost loop (root for writes)
+      install-daemon [same daemon options]            install LaunchDaemon (root)
+      uninstall-daemon                                remove LaunchDaemon (root)
     """)
     exit(64)
 }
@@ -329,6 +332,41 @@ case "auto":
     }
 case "daemon":
     runDaemon(o)
+case "install-daemon":
+    if getuid() != 0 { fail("install-daemon needs root", code: 2) }
+    var exe = CommandLine.arguments[0]
+    if !exe.hasPrefix("/") {
+        exe = FileManager.default.currentDirectoryPath + "/" + exe
+    }
+    exe = URL(fileURLWithPath: exe).standardized.path
+    guard FileManager.default.fileExists(atPath: exe) else { fail("cannot locate own binary at \(exe)") }
+    let it = Double(o.values["trigger"] ?? "80") ?? 80
+    let ir = Double(o.values["release"] ?? "60") ?? 60
+    let im = Double(o.values["minutes"] ?? "2") ?? 2
+    let rpmText = o.values["rpm"] ?? "max"
+    if rpmText != "max", Double(rpmText) == nil { fail("--rpm must be 'max' or a number", code: 64) }
+    do {
+        _ = try BoostConfig(triggerC: it, releaseC: ir, maxBoostSeconds: im * 60).validated()
+    } catch {
+        fail("bad config: \(error)", code: 64)
+    }
+    let script = daemonInstallScript(sourceBinary: exe, trigger: it, release: ir, minutes: im, rpm: rpmText)
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/sh")
+    p.arguments = ["-c", script]
+    do { try p.run() } catch { fail("install failed to launch: \(error)") }
+    p.waitUntilExit()
+    if p.terminationStatus != 0 { fail("install script failed (code \(p.terminationStatus))") }
+    print("daemon installed: trigger=\(it)C release=\(ir)C minutes=\(im) rpm=\(rpmText)")
+case "uninstall-daemon":
+    if getuid() != 0 { fail("uninstall-daemon needs root", code: 2) }
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/sh")
+    p.arguments = ["-c", daemonRemoveScript()]
+    do { try p.run() } catch { fail("uninstall failed to launch: \(error)") }
+    p.waitUntilExit()
+    if p.terminationStatus != 0 { fail("uninstall script failed (code \(p.terminationStatus))") }
+    print("daemon uninstalled, fans restored to auto")
 default:
     usage()
 }

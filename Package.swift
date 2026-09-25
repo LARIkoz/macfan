@@ -23,7 +23,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "macfan",
-            dependencies: ["MacFanSMC"],
+            dependencies: ["MacFanSMC", "MacFanUI"],
             path: "Sources/macfan"
         ),
         .executableTarget(
