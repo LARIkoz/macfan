@@ -46,3 +46,8 @@
 - 2026-09-25: To prove a release-temp trip live without waiting for
   cooling dynamics, install a tight trigger/release band straddling the
   current live temperature (e.g. 48/47.5 at 48C).
+- 2026-09-25: MenuBarExtra without explicit `.menuBarExtraStyle(.window)`
+  flattens controls into native menu rows: buttons lose bezels, grids
+  stack, text fields vanish. Always pin .window for control popovers.
+- 2026-09-25: Direct SMC writes fight the daemon's holds (it reasserts);
+  route CLI boost/auto through the daemon channel whenever it runs.

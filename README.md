@@ -51,8 +51,9 @@ KeepAlive, survives reboots) with the current settings baked in; Stop auto
 removes it and restores macOS fan control. One password at install, then
 Boost now / Auto go through the daemon with no further prompts
 (`macfan manual --rpm max --seconds 120` does the same from the terminal).
-Without the daemon, Boost now falls back to a one-shot privileged call
-(which prompts every time).
+`macfan boost`/`max`/`auto` also prefer the daemon channel when it runs
+(promptless, no fighting the daemon's own holds) and fall back to direct
+writes otherwise (root, prompts every time from the menu).
 
 ## Tests
 

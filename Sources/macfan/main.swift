@@ -356,6 +356,16 @@ case "boost", "max":
     }
     let fan = o.values["fan"].flatMap(Int.init)
     let seconds = o.values["seconds"].flatMap(Double.init)
+    if fan == nil, daemonIsRunning() {
+        let rpmText = o.values["rpm"] ?? "max"
+        do {
+            let detail = try sendManualRequest(action: "boost", rpm: cmd == "max" ? "max" : rpmText, seconds: seconds ?? 86400)
+            print("\(detail) (via daemon)")
+            break
+        } catch {
+            printErr("macfan: daemon channel failed (\(error)), trying direct write")
+        }
+    }
     do {
         let res = try boostFans(smc, rpm: rpm, fan: fan)
         if wantJSON { jsonPrint(res) } else {
@@ -377,6 +387,15 @@ case "boost", "max":
 case "auto":
     let smc = openSMC()
     let fan = o.values["fan"].flatMap(Int.init)
+    if fan == nil, daemonIsRunning() {
+        do {
+            _ = try sendManualRequest(action: "auto", rpm: "max", seconds: 0)
+            print("auto (via daemon)")
+            break
+        } catch {
+            printErr("macfan: daemon channel failed (\(error)), trying direct write")
+        }
+    }
     do {
         let res = try restoreAuto(smc, fan: fan)
         if wantJSON { jsonPrint(res) } else {
