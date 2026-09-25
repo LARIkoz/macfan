@@ -15,11 +15,15 @@ swift build -c release
 Binaries: `.build/release/macfan` (CLI + daemon), `.build/release/MacFanBar`
 (menu-bar app). No dependencies beyond system frameworks.
 
-Menu-bar .app bundle (no dock icon):
+Menu-bar .app bundle (no dock icon, hottest temp shown in the bar):
 
 ```sh
 sh pack-app.sh && open MacFanBar.app
 ```
+
+The menu is minimal: status line, Boost now / Auto / Start auto buttons,
+a Launch at login toggle (LaunchAgent, no signing needed), four settings
+(trigger / release / minutes / RPM), Quit.
 
 ## Use (no root needed for monitoring)
 
