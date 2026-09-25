@@ -8,7 +8,7 @@
 - [x] Menubar app MacFanBar + pack-app.sh
 - [x] Menubar v2: temp in bar, launch at login, manual boost, minimal menu
 - [x] Daemon via LaunchDaemon (nohup-from-osascript died instantly, found live)
-- [ ] Live fan-write test under sudo (needs password)
+- [x] Live fan-write test under sudo (needs password)
 - [ ] Daemon end-to-end under sudo with low thresholds
 - [ ] MacFanBar launch test
 - [ ] Commit

@@ -37,3 +37,12 @@
 - 2026-09-25: osascript-with-admin-privileges does NOT refresh the sudo
   timestamp (separate auth system); `sudo -n` after it still fails. For
   scripted root work use one osascript wrapping the whole script instead.
+- 2026-09-25: Never cp-overwrite a RUNNING daemon binary: the kernel keeps
+  the old code signature for the vnode and SIGKILLs new execs even when
+  bytes are identical (proven: same sha256, Killed: 9). Always bootout
+  first, then rm + fresh copy (fresh inode).
+- 2026-09-25: Daemon request files need at-most-once (read+delete claim);
+  a stale file otherwise triggers a phantom boost on every restart.
+- 2026-09-25: To prove a release-temp trip live without waiting for
+  cooling dynamics, install a tight trigger/release band straddling the
+  current live temperature (e.g. 48/47.5 at 48C).
