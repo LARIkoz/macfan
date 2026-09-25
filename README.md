@@ -51,7 +51,7 @@ Autostart template: `com.macfan.daemon.plist` (review before installing).
 ## Tests
 
 ```sh
-swift test            # 21 tests incl. live SMC reads (safe, no writes)
+swift test            # 25 tests incl. live SMC reads (safe, no writes)
 sudo MACFAN_ALLOW_WRITE=1 swift test --filter LiveSMCTests.testFanWriteRoundtrip
 ```
 
@@ -60,7 +60,7 @@ sudo MACFAN_ALLOW_WRITE=1 swift test --filter LiveSMCTests.testFanWriteRoundtrip
 - Verified on MacBookPro18,2 (M1 Max): 2 fans, FNum=2, Ftst absent,
   uppercase F0Md/F1Md mode keys, `flt` RPM/temp encoding.
 - Mode value 3 reads as auto (system-managed); 1 means forced.
-- GPU Tg0x keys on this machine report a flat 9.2C from firmware; boost
-  logic uses CPU sensors only.
+- GPU Tg0x keys read low/flat when the GPU is power-gated idle and
+  plausible values under load; boost logic uses CPU sensors only.
 - Release always parks target at min before returning mode to auto, so a
   failed write cannot pin a fan high.

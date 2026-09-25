@@ -17,3 +17,13 @@
   error); write bare case bodies.
 - 2026-09-25: reddit_research needs --topic-lens + --subreddit-mode only for
   hardware topics or discovery drifts into unrelated domains (OBD/SaaS).
+- 2026-09-25: MenuBarExtra content (and its .task) exists only while the menu
+  is open; menubar-title polling must live in the model init, not the view.
+- 2026-09-25: MenuBarExtra popovers expose 0 AX windows; drive them by AX
+  click on the menu-bar item and verify with screenshots, not AX queries.
+- 2026-09-25: screencapture hides the cursor unless -C is passed; calibrate
+  click coordinates with a visible marker first.
+- 2026-09-25: GPU Tg0x keys are power-gated: flat low values at idle are
+  firmware behavior, not a decode bug (53C observed under load).
+- 2026-09-25: Keep menu-bar control logic in a library target (MacFanUI) so
+  the exact button-handler code is unit-tested without GUI automation.
