@@ -120,6 +120,25 @@ final class FanModelTests: XCTestCase {
         XCTAssertEqual(resolveRPM("max", maxima: []), 0)
     }
 
+    func testSudoersLine() {
+        let line = sudoersLine(user: "tester")
+        XCTAssertTrue(line.hasPrefix("tester ALL=(ALL) NOPASSWD: "))
+        XCTAssertTrue(line.contains(daemonBinPath))
+        XCTAssertTrue(line.contains("bootstrap system \(daemonPlistPath)"))
+        XCTAssertTrue(line.contains("bootout system/\(daemonLabel)"))
+        XCTAssertFalse(line.contains("'"), "sudoers line must be single-quote free")
+    }
+
+    func testSetupScript() {
+        let s = daemonSetupScript(user: "tester", trigger: 80, release: 60, minutes: 2, rpm: "max")
+        XCTAssertTrue(s.contains("cp '\(stagedBinaryPath)' \(daemonBinPath)"))
+        XCTAssertTrue(s.contains("visudo -c -f /tmp/sudoers-check"))
+        XCTAssertTrue(s.contains("cp /tmp/sudoers-check \(sudoersPath)"))
+        XCTAssertTrue(s.contains(daemonPlistBody(trigger: 80, release: 60, minutes: 2, rpm: "max").prefix(60)))
+        XCTAssertFalse(s.contains("&& launchctl bootstrap") || s.contains("; launchctl bootstrap"),
+                         "bootstrap must not execute in osascript context")
+    }
+
     func testDaemonNotRunningWhenAbsent() throws {
         if FileManager.default.fileExists(atPath: daemonPlistPath) {
             throw XCTSkip("daemon plist installed on this machine")

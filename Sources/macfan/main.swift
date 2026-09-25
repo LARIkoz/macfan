@@ -391,7 +391,6 @@ case "auto":
 case "daemon":
     runDaemon(o)
 case "install-daemon":
-    if getuid() != 0 { fail("install-daemon needs root", code: 2) }
     var exe = CommandLine.arguments[0]
     if !exe.hasPrefix("/") {
         exe = FileManager.default.currentDirectoryPath + "/" + exe
@@ -409,6 +408,11 @@ case "install-daemon":
         fail("bad config: \(error)", code: 64)
     }
     let script = daemonInstallScript(sourceBinary: exe, trigger: it, release: ir, minutes: im, rpm: rpmText)
+    if o.flags.contains("print") {
+        print(script)
+        break
+    }
+    if getuid() != 0 { fail("install-daemon needs root", code: 2) }
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/bin/sh")
     p.arguments = ["-c", script]

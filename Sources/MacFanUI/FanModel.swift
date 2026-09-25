@@ -41,6 +41,38 @@ public func daemonRemoveScript() -> String {
     "launchctl bootout system/\(daemonLabel) 2>/dev/null; rm -f \(daemonPlistPath) /tmp/macfan-daemon.pid; '\(daemonBinPath)' auto 2>/dev/null; true"
 }
 
+public let sudoersPath = "/etc/sudoers.d/macfan"
+public let stagedBinaryPath = "/tmp/macfan-stage"
+
+/// Narrow NOPASSWD rule: the fan binary plus the exact launchd/rm
+/// invocations the menu needs. Installed once; everything after is promptless.
+public func sudoersLine(user: String) -> String {
+    "\(user) ALL=(ALL) NOPASSWD: \(daemonBinPath), /bin/launchctl bootstrap system \(daemonPlistPath), /bin/launchctl bootout system/\(daemonLabel), /bin/rm -f \(daemonPlistPath)"
+}
+
+/// Privileged half of Start auto. Copies from the staged path because root
+/// spawned by osascript has no TCC grant for ~/Documents (cp fails with
+/// "Operation not permitted"). No launchctl here: bootstrap from the
+/// osascript context fails with "Bootstrap failed: 5" (wrong namespace);
+/// the menu bootstraps via sudo -n right after this succeeds.
+public func daemonSetupScript(user: String, trigger: Double, release: Double, minutes: Double, rpm: String) -> String {
+    "cp '\(stagedBinaryPath)' \(daemonBinPath) && chown root:wheel \(daemonBinPath) && chmod 755 \(daemonBinPath)"
+        + " && printf '%s\\n' '\(sudoersLine(user: user))' > /tmp/sudoers-check && visudo -c -f /tmp/sudoers-check"
+        + " && cp /tmp/sudoers-check \(sudoersPath) && chmod 440 \(sudoersPath) && rm -f /tmp/sudoers-check"
+        + " && printf '%s' '\(daemonPlistBody(trigger: trigger, release: release, minutes: minutes, rpm: rpm))' > \(daemonPlistPath)"
+        + " && chown root:wheel \(daemonPlistPath) && chmod 644 \(daemonPlistPath)"
+}
+
+/// Promptless half of Start auto. Only works after the setup script
+/// installed the sudoers rule; fails fast otherwise (no hanging on input).
+public func daemonBootstrapCommand() -> String {
+    "sudo -n /bin/launchctl bootstrap system \(daemonPlistPath)"
+}
+
+public func daemonBootoutCommand() -> String {
+    "sudo -n /bin/launchctl bootout system/\(daemonLabel)"
+}
+
 /// Unprivileged daemon status: plist installed and launchd runs the job.
 public func daemonIsRunning() -> Bool {
     guard FileManager.default.fileExists(atPath: daemonPlistPath) else { return false }
@@ -158,8 +190,11 @@ public final class FanModel: ObservableObject {
                 lastError = "\(error)"
             }
         } else {
-            let r = runDiagnosed("'\(siblingMacfan())' boost --rpm \(boostRPMText)")
-            if r.code != 0 { failure("boost", r) }
+            var r = sudoN("'\(daemonBinPath)' boost --rpm \(boostRPMText)")
+            if r.code != 0 {
+                r = runDiagnosed("'\(siblingMacfan())' boost --rpm \(boostRPMText)")
+                if r.code != 0 { failure("boost", r) }
+            }
         }
         refresh()
     }
@@ -173,22 +208,57 @@ public final class FanModel: ObservableObject {
                 lastError = "\(error)"
             }
         } else {
-            let r = runDiagnosed("'\(siblingMacfan())' auto")
-            if r.code != 0 { failure("auto", r) }
+            var r = sudoN("'\(daemonBinPath)' auto")
+            if r.code != 0 {
+                r = runDiagnosed("'\(siblingMacfan())' auto")
+                if r.code != 0 { failure("auto", r) }
+            }
         }
         refresh()
+    }
+
+    /// Promptless privileged call. Works once the sudoers rule exists.
+    private func sudoN(_ args: String) -> (out: String, code: Int32) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", "sudo -n \(args) 2>&1"]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        do { try p.run() } catch { return ("launch failed", 1) }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (String(data: data, encoding: .utf8) ?? "", p.terminationStatus)
     }
 
     public func toggleDaemon() {
         lastError = ""
         if daemonRunning {
-            let r = runDiagnosed(daemonRemoveScript())
-            if r.code != 0 { failure("daemon stop", r) }
+            var r = sudoN("/bin/launchctl bootout system/\(daemonLabel)")
+            if r.code != 0 {
+                r = runDiagnosed(daemonRemoveScript())
+                if r.code != 0 { failure("daemon stop", r); refresh(); return }
+            } else {
+                _ = sudoN("/bin/rm -f \(daemonPlistPath)")
+                _ = sudoN("\(daemonBinPath) auto")
+            }
         } else {
-            let r = runDiagnosed(daemonInstallScript(
-                sourceBinary: siblingMacfan(), trigger: trigger,
-                release: releaseTemp, minutes: boostMinutes, rpm: boostRPMText))
-            if r.code != 0 { failure("daemon start", r) }
+            do {
+                if FileManager.default.fileExists(atPath: stagedBinaryPath) {
+                    try FileManager.default.removeItem(atPath: stagedBinaryPath)
+                }
+                try FileManager.default.copyItem(atPath: siblingMacfan(), toPath: stagedBinaryPath)
+            } catch {
+                lastError = "stage failed: \(error)"
+                refresh()
+                return
+            }
+            let user = NSUserName()
+            let r = runDiagnosed(daemonSetupScript(user: user, trigger: trigger,
+                                                   release: releaseTemp, minutes: boostMinutes, rpm: boostRPMText))
+            try? FileManager.default.removeItem(atPath: stagedBinaryPath)
+            if r.code != 0 { failure("daemon setup", r); refresh(); return }
+            let b = sudoN("/bin/launchctl bootstrap system \(daemonPlistPath)")
+            if b.code != 0 { failure("daemon bootstrap", b); refresh(); return }
         }
         refresh()
     }
