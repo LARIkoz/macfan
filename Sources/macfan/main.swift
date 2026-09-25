@@ -166,7 +166,7 @@ func runDaemon(_ o: Opts) {
         let hot = hottestCPU(cpu)
         fans = readFans(smc)
         let now = Date()
-        if let req = readManualRequest(), req.id != lastManualID {
+        if let req = claimManualRequest(), req.id != lastManualID {
             lastManualID = req.id
             let rpm = resolveRPM(req.rpm, maxima: fans.map(\.maxRPM)) ?? boostTarget
             if req.action == "boost" {

@@ -117,6 +117,18 @@ final class FanModelTests: XCTestCase {
         try? FileManager.default.removeItem(at: dir)
     }
 
+    func testClaimDeletesRequest() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let reqP = dir.appendingPathComponent("req.json").path
+        let req = ManualRequest(action: "boost", rpm: "max", seconds: 5)
+        try writeManualRequest(req, path: reqP)
+        XCTAssertEqual(claimManualRequest(path: reqP)?.id, req.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: reqP), "claimed request must be deleted")
+        XCTAssertNil(claimManualRequest(path: reqP), "second claim must find nothing")
+        try? FileManager.default.removeItem(at: dir)
+    }
+
     func testResolveRPM() {
         XCTAssertEqual(resolveRPM("max", maxima: [5348, 5776]), 5776)
         XCTAssertEqual(resolveRPM("2500", maxima: [5348]), 2500)

@@ -49,6 +49,15 @@ public func readManualRequest(path: String = manualRequestPath) -> ManualRequest
     return try? JSONDecoder().decode(ManualRequest.self, from: d)
 }
 
+/// Read-and-delete: a request is a one-shot command. Deleting on read gives
+/// at-most-once semantics, so a stale file can't trigger a phantom boost
+/// on the next daemon (re)start.
+public func claimManualRequest(path: String = manualRequestPath) -> ManualRequest? {
+    guard let req = readManualRequest(path: path) else { return nil }
+    try? FileManager.default.removeItem(atPath: path)
+    return req
+}
+
 public func writeManualResult(_ r: ManualResult, path: String = manualResultPath) throws {
     let d = try JSONEncoder().encode(r)
     try d.write(to: URL(fileURLWithPath: path), options: .atomic)
