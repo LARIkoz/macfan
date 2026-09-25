@@ -194,7 +194,7 @@ public final class FanModel: ObservableObject {
             return
         }
         let rpm = fans.isEmpty ? "no fans" : fans.map { String($0.actualRPM) }.joined(separator: "/") + " rpm"
-        statusLine = String(format: "%.1fC %@ · %@", h.celsius, h.key, rpm)
+        statusLine = String(format: "%.1f°C %@ · %@", h.celsius, h.key, rpm)
         menuTitle = String(format: "%@%.0f°", boosting ? "● " : "", h.celsius)
         pill = boosting ? "● BOOSTING" : (daemonRunning ? "○ Auto · watching" : "○ Manual")
     }

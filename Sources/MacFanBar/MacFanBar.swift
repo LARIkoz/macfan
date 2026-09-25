@@ -24,19 +24,22 @@ struct MenuView: View {
     @ObservedObject var model: FanModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text((model.boosting ? "● BOOSTING · " : "") + model.statusLine)
-                .font(.callout.bold())
-                .foregroundStyle(model.boosting ? .orange : .primary)
-                .lineLimit(2)
+        VStack(alignment: .leading, spacing: 6) {
+            Text(model.pill)
+                .font(.title3.bold())
+                .foregroundStyle(model.boosting ? .orange : .secondary)
+            Text(model.statusLine)
+                .font(.callout)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
             Divider()
             Button("Boost now") { model.boost() }
                 .buttonStyle(.borderedProminent)
                 .frame(maxWidth: .infinity)
-            Button("Auto") { model.restoreAuto() }
+            Button("Fans auto") { model.restoreAuto() }
                 .buttonStyle(.bordered)
                 .frame(maxWidth: .infinity)
-            Button(model.daemonRunning ? "Stop auto" : "Start auto") { model.toggleDaemon() }
+            Button(model.daemonRunning ? "Stop auto-boost" : "Start auto-boost") { model.toggleDaemon() }
                 .buttonStyle(.bordered)
                 .frame(maxWidth: .infinity)
             Toggle("Launch at login", isOn: Binding(
