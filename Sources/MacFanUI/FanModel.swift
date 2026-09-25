@@ -151,15 +151,31 @@ public final class FanModel: ObservableObject {
 
     public func boost() {
         lastError = ""
-        let r = runDiagnosed("'\(siblingMacfan())' boost --rpm \(boostRPMText)")
-        if r.code != 0 { failure("boost", r) }
+        if daemonRunning {
+            do {
+                _ = try sendManualRequest(action: "boost", rpm: boostRPMText, seconds: boostMinutes * 60)
+            } catch {
+                lastError = "\(error)"
+            }
+        } else {
+            let r = runDiagnosed("'\(siblingMacfan())' boost --rpm \(boostRPMText)")
+            if r.code != 0 { failure("boost", r) }
+        }
         refresh()
     }
 
     public func restoreAuto() {
         lastError = ""
-        let r = runDiagnosed("'\(siblingMacfan())' auto")
-        if r.code != 0 { failure("auto", r) }
+        if daemonRunning {
+            do {
+                _ = try sendManualRequest(action: "auto", rpm: boostRPMText, seconds: 0)
+            } catch {
+                lastError = "\(error)"
+            }
+        } else {
+            let r = runDiagnosed("'\(siblingMacfan())' auto")
+            if r.code != 0 { failure("auto", r) }
+        }
         refresh()
     }
 

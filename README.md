@@ -48,12 +48,16 @@ decisions without touching the fans.
 
 Start auto in the menu installs a LaunchDaemon (`local.macfan.daemon`,
 KeepAlive, survives reboots) with the current settings baked in; Stop auto
-removes it and restores macOS fan control.
+removes it and restores macOS fan control. One password at install, then
+Boost now / Auto go through the daemon with no further prompts
+(`macfan manual --rpm max --seconds 120` does the same from the terminal).
+Without the daemon, Boost now falls back to a one-shot privileged call
+(which prompts every time).
 
 ## Tests
 
 ```sh
-swift test            # 28 tests incl. live SMC reads (safe, no writes)
+swift test            # 31 tests incl. live SMC reads (safe, no writes)
 sudo MACFAN_ALLOW_WRITE=1 swift test --filter LiveSMCTests.testFanWriteRoundtrip
 ```
 

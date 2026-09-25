@@ -87,6 +87,39 @@ final class FanModelTests: XCTestCase {
         XCTAssertTrue(rem.contains("'\(daemonBinPath)' auto"))
     }
 
+    func testManualChannelRoundtrip() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let reqP = dir.appendingPathComponent("req.json").path
+        let resP = dir.appendingPathComponent("res.json").path
+        let req = ManualRequest(action: "boost", rpm: "max", seconds: 30)
+        try writeManualRequest(req, path: reqP)
+        let back = readManualRequest(path: reqP)
+        XCTAssertEqual(back?.id, req.id)
+        XCTAssertEqual(back?.rpm, "max")
+        try writeManualResult(ManualResult(id: req.id, ok: true, detail: "ok"), path: resP)
+        let res = readManualResult(path: resP)
+        XCTAssertEqual(res?.id, req.id)
+        XCTAssertTrue(res?.ok ?? false)
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    func testManualChannelTimeout() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let reqP = dir.appendingPathComponent("req.json").path
+        let resP = dir.appendingPathComponent("res.json").path
+        XCTAssertThrowsError(try sendManualRequest(action: "boost", rpm: "max", seconds: 5, timeout: 0.3, requestPath: reqP, resultPath: resP))
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    func testResolveRPM() {
+        XCTAssertEqual(resolveRPM("max", maxima: [5348, 5776]), 5776)
+        XCTAssertEqual(resolveRPM("2500", maxima: [5348]), 2500)
+        XCTAssertNil(resolveRPM("fast", maxima: [5348]))
+        XCTAssertEqual(resolveRPM("max", maxima: []), 0)
+    }
+
     func testDaemonNotRunningWhenAbsent() throws {
         if FileManager.default.fileExists(atPath: daemonPlistPath) {
             throw XCTSkip("daemon plist installed on this machine")

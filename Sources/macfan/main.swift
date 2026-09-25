@@ -31,6 +31,7 @@ func usage() -> Never {
              [--interval 1] [--json-log] [--once]      auto-boost loop (root for writes)
       install-daemon [same daemon options]            install LaunchDaemon (root)
       uninstall-daemon                                remove LaunchDaemon (root)
+      manual --rpm max|N --seconds S                   one manual boost via daemon (no root)
     """)
     exit(64)
 }
@@ -152,6 +153,10 @@ func runDaemon(_ o: Opts) {
     var phase = BoostPhase.idle
     var keepalive = 0
     let boostTarget: Double = boostRPM ?? Double(fans.map(\.maxRPM).max() ?? 0)
+    var lastManualID: String?
+    var manualUntil: Date?
+    var manualRPM = boostTarget
+    var manualKeepalive = 0
 
     if !jsonLog {
         print("macfan daemon: trigger=\(trigger)C release=\(release)C boost=\(minutes)min rpm=\(rpmOpt) interval=\(interval)s")
@@ -161,9 +166,60 @@ func runDaemon(_ o: Opts) {
         let hot = hottestCPU(cpu)
         fans = readFans(smc)
         let now = Date()
-        let tick = boostNext(tempC: hot?.celsius, now: now, phase: phase, config: config)
+        if let req = readManualRequest(), req.id != lastManualID {
+            lastManualID = req.id
+            let rpm = resolveRPM(req.rpm, maxima: fans.map(\.maxRPM)) ?? boostTarget
+            if req.action == "boost" {
+                manualUntil = now.addingTimeInterval(max(1, req.seconds))
+                manualRPM = rpm
+                manualKeepalive = 0
+                if canWrite {
+                    do {
+                        _ = try boostFans(smc, rpm: rpm)
+                        try? writeManualResult(ManualResult(id: req.id, ok: true, detail: "boosting \(Int(rpm))rpm for \(Int(req.seconds))s"))
+                    } catch {
+                        manualUntil = nil
+                        try? writeManualResult(ManualResult(id: req.id, ok: false, detail: "\(error)"))
+                    }
+                } else {
+                    manualUntil = nil
+                    try? writeManualResult(ManualResult(id: req.id, ok: false, detail: "daemon has no root, cannot write fans"))
+                }
+            } else if req.action == "auto" {
+                manualUntil = nil
+                if canWrite {
+                    do {
+                        _ = try restoreAuto(smc)
+                        try? writeManualResult(ManualResult(id: req.id, ok: true, detail: "auto"))
+                    } catch {
+                        try? writeManualResult(ManualResult(id: req.id, ok: false, detail: "\(error)"))
+                    }
+                } else {
+                    try? writeManualResult(ManualResult(id: req.id, ok: false, detail: "daemon has no root, cannot write fans"))
+                }
+            } else {
+                try? writeManualResult(ManualResult(id: req.id, ok: false, detail: "unknown action \(req.action)"))
+            }
+            fans = readFans(smc)
+        }
+        var manualHold = false
+        if let until = manualUntil {
+            if now >= until {
+                manualUntil = nil
+                if canWrite { _ = try? restoreAuto(smc) }
+            } else {
+                manualHold = true
+                manualKeepalive += 1
+                if canWrite, manualKeepalive >= 5 {
+                    manualKeepalive = 0
+                    _ = try? boostFans(smc, rpm: manualRPM)
+                }
+            }
+        }
+        let tick = manualHold ? BoostTick(phase: phase, action: .none)
+            : boostNext(tempC: hot?.celsius, now: now, phase: phase, config: config)
         phase = tick.phase
-        var actionName = "none"
+        var actionName = manualHold ? "manual" : "none"
         switch tick.action {
         case .none:
             break
@@ -293,7 +349,9 @@ case "boost", "max":
     if cmd == "max" {
         rpm = Double(fans.map(\.maxRPM).max() ?? 0)
     } else {
-        guard let s = o.values["rpm"], let v = Double(s) else { fail("boost needs --rpm N", code: 64) }
+        guard let s = o.values["rpm"], let v = resolveRPM(s, maxima: fans.map(\.maxRPM)) else {
+            fail("boost needs --rpm N or --rpm max", code: 64)
+        }
         rpm = v
     }
     let fan = o.values["fan"].flatMap(Int.init)
@@ -367,6 +425,18 @@ case "uninstall-daemon":
     p.waitUntilExit()
     if p.terminationStatus != 0 { fail("uninstall script failed (code \(p.terminationStatus))") }
     print("daemon uninstalled, fans restored to auto")
+case "manual":
+    guard let rpmText = o.values["rpm"] else { fail("manual needs --rpm max|N --seconds S", code: 64) }
+    if rpmText != "max", Double(rpmText) == nil { fail("--rpm must be 'max' or a number", code: 64) }
+    guard let s = o.values["seconds"], let secs = Double(s), secs > 0 else {
+        fail("manual needs --seconds S (positive)", code: 64)
+    }
+    do {
+        let detail = try sendManualRequest(action: "boost", rpm: rpmText, seconds: secs)
+        print(detail)
+    } catch {
+        fail("\(error)")
+    }
 default:
     usage()
 }

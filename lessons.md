@@ -31,3 +31,9 @@
   die with the AppleScript session before any output; host daemons in
   launchd (LaunchDaemon + KeepAlive) instead. Found live: user pressed
   Start auto, daemon pid was dead seconds later with an empty log.
+- 2026-09-25: GUI/CLI contract must be tested, not eyeballed: menu sent
+  `boost --rpm max` but CLI only accepted numbers (exit 64, silent fail).
+  Fixed CLI to accept max + resolveRPM unit test; menu verified live.
+- 2026-09-25: osascript-with-admin-privileges does NOT refresh the sudo
+  timestamp (separate auth system); `sudo -n` after it still fails. For
+  scripted root work use one osascript wrapping the whole script instead.
