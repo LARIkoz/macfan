@@ -412,6 +412,10 @@ case "install-daemon":
         print(script)
         break
     }
+    if o.flags.contains("print-setup") {
+        print(daemonSetupScript(user: NSUserName(), trigger: it, release: ir, minutes: im, rpm: rpmText))
+        break
+    }
     if getuid() != 0 { fail("install-daemon needs root", code: 2) }
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/bin/sh")

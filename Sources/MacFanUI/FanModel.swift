@@ -30,10 +30,10 @@ public func daemonPlistBody(binary: String = daemonBinPath, trigger: Double, rel
 }
 
 public func daemonInstallScript(sourceBinary: String, trigger: Double, release: Double, minutes: Double, rpm: String) -> String {
-    "mkdir -p /usr/local/bin && cp '\(sourceBinary)' \(daemonBinPath) && chown root:wheel \(daemonBinPath) && chmod 755 \(daemonBinPath)"
+    "mkdir -p /usr/local/bin && ([ '\(sourceBinary)' -ef \(daemonBinPath) ] || cp '\(sourceBinary)' \(daemonBinPath)) && chown root:wheel \(daemonBinPath) && chmod 755 \(daemonBinPath)"
         + " && printf '%s' '\(daemonPlistBody(trigger: trigger, release: release, minutes: minutes, rpm: rpm))' > \(daemonPlistPath)"
         + " && chown root:wheel \(daemonPlistPath) && chmod 644 \(daemonPlistPath)"
-        + " && launchctl bootout system/\(daemonLabel) 2>/dev/null; launchctl bootstrap system \(daemonPlistPath)"
+        + " && launchctl bootout system/\(daemonLabel) 2>/dev/null; sleep 2; launchctl bootstrap system \(daemonPlistPath)"
         + " && rm -f /tmp/macfan-daemon.pid"
 }
 
