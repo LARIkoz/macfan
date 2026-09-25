@@ -1,0 +1,334 @@
+import Foundation
+import MacFanSMC
+
+// macfan: status/temps/dump monitoring plus privileged boost/auto/daemon.
+// Exit codes: 0 ok, 1 runtime error, 2 needs root, 64 usage error.
+
+func printErr(_ s: String) {
+    FileHandle.standardError.write(Data((s + "\n").utf8))
+}
+
+func jsonPrint<T: Encodable>(_ v: T) {
+    let enc = JSONEncoder()
+    enc.outputFormatting = [.sortedKeys, .prettyPrinted]
+    if let d = try? enc.encode(v), let s = String(data: d, encoding: .utf8) {
+        print(s)
+    }
+}
+
+func usage() -> Never {
+    printErr("""
+    usage: macfan <command> [options]
+      status [--json]                 fan RPMs and mode (no root needed)
+      temps [--json]                  CPU/GPU temps + hottest (no root needed)
+      dump [--all] [--json]           probe SMC keys: fans, Ftst, temps
+      doctor                          environment report + verdicts
+      boost --rpm N [--fan I] [--seconds S] [--json]   force RPM (root)
+      max [--fan I] [--seconds S] [--json]             force max RPM (root)
+      auto [--fan I] [--json]         restore macOS control (root)
+      daemon [--trigger 80] [--release 60] [--minutes 2] [--rpm max|N]
+             [--interval 1] [--json-log] [--once]      auto-boost loop (root for writes)
+    """)
+    exit(64)
+}
+
+struct Opts {
+    var flags: Set<String> = []
+    var values: [String: String] = [:]
+    var positionals: [String] = []
+}
+
+func parseOpts(_ args: [String]) -> Opts {
+    var o = Opts()
+    var i = 0
+    while i < args.count {
+        let a = args[i]
+        if a.hasPrefix("--") {
+            let k = String(a.dropFirst(2))
+            if i + 1 < args.count, !args[i + 1].hasPrefix("--") {
+                o.values[k] = args[i + 1]; i += 2
+            } else {
+                o.flags.insert(k); i += 1
+            }
+        } else if a.hasPrefix("-"), a.count == 2 {
+            o.flags.insert(String(a.dropFirst())); i += 1
+        } else {
+            o.positionals.append(a); i += 1
+        }
+    }
+    return o
+}
+
+func openSMC() -> SMCConnection {
+    do { return try SMCConnection() }
+    catch { printErr("macfan: cannot open SMC: \(error)"); exit(1) }
+}
+
+func fail(_ msg: String, code: Int32 = 1) -> Never {
+    printErr("macfan: \(msg)")
+    exit(code)
+}
+
+func fanTable(_ fans: [FanStatus]) {
+    print("fan  mode     actual  target     min     max  modekey")
+    for f in fans {
+        let mode = f.mode.padding(toLength: 7, withPad: " ", startingAt: 0)
+        print(String(format: "%-4d %@ %6d %7d %7d %7d  %@", f.index, mode, f.actualRPM, f.targetRPM, f.minRPM, f.maxRPM, f.modeKey ?? "-"))
+    }
+}
+
+func tempTable(cpu: [TempReading], gpu: [TempReading]) {
+    for t in cpu {
+        print(String(format: "CPU %-14@ %@  %.1fC", t.key, t.label.padding(toLength: 14, withPad: " ", startingAt: 0), t.celsius))
+    }
+    for t in gpu {
+        print(String(format: "GPU %-14@ %@  %.1fC", t.key, t.label.padding(toLength: 14, withPad: " ", startingAt: 0), t.celsius))
+    }
+    if let h = hottestCPU(cpu) {
+        print(String(format: "hottest: %@ %@ %.1fC", h.key, h.label, h.celsius))
+    } else {
+        print("hottest: no CPU readings")
+    }
+}
+
+// MARK: - Daemon
+
+func macfanSignalHandler(_ sig: Int32) {
+    emergencyRestoreAuto()
+    Darwin._exit(128 + sig)
+}
+
+struct DaemonLog: Encodable {
+    let ts: String
+    let hottestC: Double?
+    let hottestKey: String?
+    let phase: String
+    let action: String
+    let fanRPM: [Int]
+    enum CodingKeys: String, CodingKey {
+        case ts
+        case hottestC = "hottest_c"
+        case hottestKey = "hottest_key"
+        case phase, action
+        case fanRPM = "fan_rpm"
+    }
+}
+
+func runDaemon(_ o: Opts) {
+    let trigger = Double(o.values["trigger"] ?? "80") ?? 80
+    let release = Double(o.values["release"] ?? "60") ?? 60
+    let minutes = Double(o.values["minutes"] ?? "2") ?? 2
+    let interval = Double(o.values["interval"] ?? "1") ?? 1
+    let jsonLog = o.flags.contains("json-log")
+    let once = o.flags.contains("once")
+    let rpmOpt = o.values["rpm"] ?? "max"
+    let boostRPM: Double? = rpmOpt == "max" ? nil : Double(rpmOpt)
+    if o.values["rpm"] != nil, rpmOpt != "max", boostRPM == nil {
+        fail("--rpm must be 'max' or a number")
+    }
+    let config: BoostConfig
+    do {
+        config = try BoostConfig(triggerC: trigger, releaseC: release,
+                                 maxBoostSeconds: minutes * 60, pollSeconds: interval,
+                                 boostRPM: boostRPM).validated()
+    } catch {
+        fail("bad config: \(error)", code: 64)
+    }
+
+    signal(SIGINT, macfanSignalHandler)
+    signal(SIGTERM, macfanSignalHandler)
+    let smc = openSMC()
+    var fans = readFans(smc)
+    if fans.isEmpty { fail("no fans found on this machine") }
+    let canWrite = getuid() == 0
+    if !canWrite {
+        printErr("macfan: not root, running monitor-only (no fan writes)")
+    }
+    let df = ISO8601DateFormatter()
+    df.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    var phase = BoostPhase.idle
+    var keepalive = 0
+    let boostTarget: Double = boostRPM ?? Double(fans.map(\.maxRPM).max() ?? 0)
+
+    if !jsonLog {
+        print("macfan daemon: trigger=\(trigger)C release=\(release)C boost=\(minutes)min rpm=\(rpmOpt) interval=\(interval)s")
+    }
+    while true {
+        let cpu = (try? readCPUTemps(smc)) ?? []
+        let hot = hottestCPU(cpu)
+        fans = readFans(smc)
+        let now = Date()
+        let tick = boostNext(tempC: hot?.celsius, now: now, phase: phase, config: config)
+        phase = tick.phase
+        var actionName = "none"
+        switch tick.action {
+        case .none:
+            break
+        case .startBoost:
+            actionName = "startBoost"
+            if canWrite {
+                do {
+                    _ = try boostFans(smc, rpm: boostTarget)
+                    keepalive = 0
+                } catch {
+                    printErr("macfan: boost failed: \(error)")
+                    actionName = "startBoost FAILED"
+                }
+            }
+        case .keepBoost:
+            keepalive += 1
+            if canWrite, keepalive >= 5 {
+                keepalive = 0
+                actionName = "reassert"
+                _ = try? boostFans(smc, rpm: boostTarget)
+            } else {
+                actionName = "keepBoost"
+            }
+        case .stopBoost(let reason):
+            actionName = "stopBoost(\(reason))"
+            if canWrite {
+                do { _ = try restoreAuto(smc) } catch {
+                    printErr("macfan: restore failed: \(error)")
+                    actionName += " FAILED"
+                }
+            }
+        }
+        if jsonLog {
+            jsonPrint(DaemonLog(ts: df.string(from: now), hottestC: hot?.celsius, hottestKey: hot?.key,
+                                phase: phase == .idle ? "idle" : "boosting", action: actionName,
+                                fanRPM: fans.map(\.actualRPM)))
+        } else {
+            let t = hot.map { String(format: "%.1fC(%@)", $0.celsius, $0.key) } ?? "no-temp"
+            let rpm = fans.map { String($0.actualRPM) }.joined(separator: "/")
+            print("\(df.string(from: now)) temp=\(t) fans=\(rpm) \(phase == .idle ? "idle" : "BOOST") \(actionName)")
+        }
+        fflush(stdout)
+        if once { break }
+        Thread.sleep(forTimeInterval: max(0.2, interval))
+    }
+    if phase != .idle, getuid() == 0 {
+        _ = try? restoreAuto(openSMC())
+    }
+}
+
+// MARK: - Main
+
+let argv = Array(CommandLine.arguments.dropFirst())
+guard let cmd = argv.first else { usage() }
+let o = parseOpts(Array(argv.dropFirst()))
+let wantJSON = o.flags.contains("json")
+
+switch cmd {
+case "status":
+    let smc = openSMC()
+    let fans = readFans(smc)
+    if wantJSON { jsonPrint(fans) }
+    else if fans.isEmpty { print("no fans found (fanless model?)") } else { fanTable(fans) }
+case "temps":
+    let smc = openSMC()
+    let cpu = (try? readCPUTemps(smc)) ?? []
+    let gpu = (try? readGPUTemps(smc)) ?? []
+    if wantJSON {
+        struct T: Encodable { let cpu: [TempReading]; let gpu: [TempReading]; let hottest: TempReading? }
+        jsonPrint(T(cpu: cpu, gpu: gpu, hottest: hottestCPU(cpu)))
+    } else {
+        tempTable(cpu: cpu, gpu: gpu)
+    }
+case "dump":
+    let smc = openSMC()
+    let probe = probeHardware(smc)
+    if wantJSON { jsonPrint(probe) } else {
+        print("model: \(probe.model)  root: \(probe.isRoot)")
+        print("FNum: \(probe.fanCountSMC.map(String.init) ?? "absent")  Ftst: \(probe.ftstPresent ? "present" : "absent")")
+        fanTable(probe.fans)
+        tempTable(cpu: probe.cpuTemps, gpu: probe.gpuTemps)
+    }
+    if o.flags.contains("all") {
+        let keys = smc.enumerateKeys()
+        print("total keys: \(keys.count)")
+        for k in keys.sorted() {
+            if k.hasPrefix("F"), let (b, t) = try? smc.read(k) {
+                let v = decodeRPM(bytes: b, type: t).map { String(format: "%.0f", $0) } ?? b.map { String(format: "%02x", $0) }.joined()
+                print("\(k) [\(t)] \(v)")
+            } else if k.hasPrefix("T"), let (b, t) = try? smc.read(k),
+                      let c = decodeTemp(bytes: b, type: t), isPlausibleTemp(c) {
+                print("\(k) [\(t)] \(String(format: "%.1fC", c))")
+            } else {
+                print(k)
+            }
+        }
+    }
+case "doctor":
+    let smc = openSMC()
+    let p = probeHardware(smc)
+    print("model: \(p.model)")
+    print("root: \(p.isRoot ? "yes" : "NO (writes need sudo)")")
+    print("fans: \(p.fans.count)  FNum: \(p.fanCountSMC.map(String.init) ?? "absent")  Ftst: \(p.ftstPresent ? "present" : "absent")")
+    for f in p.fans {
+        print("  fan\(f.index): mode=\(f.mode) actual=\(f.actualRPM) min=\(f.minRPM) max=\(f.maxRPM) key=\(f.modeKey ?? "NONE")")
+    }
+    if let h = p.hottestCPU {
+        print("hottest CPU: \(h.key) \(h.label) \(String(format: "%.1fC", h.celsius)) (\(p.cpuTemps.count) sensors)")
+    } else {
+        print("hottest CPU: NO READINGS (\(p.cpuTemps.count) sensors)")
+    }
+    var ok = true
+    func verdict(_ name: String, _ pass: Bool) {
+        print("\(pass ? "PASS" : "FAIL"): \(name)")
+        if !pass { ok = false }
+    }
+    verdict("fans discovered", !p.fans.isEmpty)
+    verdict("mode key writable path", p.fans.allSatisfy { $0.modeKey != nil })
+    verdict("CPU temp available", p.hottestCPU != nil)
+    verdict("running as root (for boost)", p.isRoot)
+    if !ok { exit(1) }
+case "boost", "max":
+    let smc = openSMC()
+    let fans = readFans(smc)
+    if fans.isEmpty { fail("no fans found") }
+    let rpm: Double
+    if cmd == "max" {
+        rpm = Double(fans.map(\.maxRPM).max() ?? 0)
+    } else {
+        guard let s = o.values["rpm"], let v = Double(s) else { fail("boost needs --rpm N", code: 64) }
+        rpm = v
+    }
+    let fan = o.values["fan"].flatMap(Int.init)
+    let seconds = o.values["seconds"].flatMap(Double.init)
+    do {
+        let res = try boostFans(smc, rpm: rpm, fan: fan)
+        if wantJSON { jsonPrint(res) } else {
+            for r in res { print("fan \(r.fan): forced to \(r.targetRPM) rpm (min=\(r.minRPM) max=\(r.maxRPM))") }
+        }
+        if let s = seconds, s > 0 {
+            signal(SIGINT, macfanSignalHandler)
+            signal(SIGTERM, macfanSignalHandler)
+            Thread.sleep(forTimeInterval: s)
+            let back = try restoreAuto(smc, fan: fan)
+            if !wantJSON { for r in back { print("fan \(r.fan): back to auto") } }
+        }
+    } catch let e as FanControlError {
+        if case .needsRoot = e { fail(e.description, code: 2) }
+        fail(e.description)
+    } catch {
+        fail("\(error)")
+    }
+case "auto":
+    let smc = openSMC()
+    let fan = o.values["fan"].flatMap(Int.init)
+    do {
+        let res = try restoreAuto(smc, fan: fan)
+        if wantJSON { jsonPrint(res) } else {
+            for r in res { print("fan \(r.fan): auto") }
+        }
+    } catch let e as FanControlError {
+        if case .needsRoot = e { fail(e.description, code: 2) }
+        fail(e.description)
+    } catch {
+        fail("\(error)")
+    }
+case "daemon":
+    runDaemon(o)
+default:
+    usage()
+}

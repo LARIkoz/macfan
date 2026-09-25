@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template: auto-boost daemon at login. Root daemon because fan writes need root.
+     Install (review paths first):
+       sudo cp com.macfan.daemon.plist /Library/LaunchDaemons/
+       sudo launchctl bootstrap system /Library/LaunchDaemons/com.macfan.daemon.plist -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.macfan.daemon</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/macfan</string>
+    <string>daemon</string>
+    <string>--trigger</string><string>80</string>
+    <string>--release</string><string>60</string>
+    <string>--minutes</string><string>2</string>
+    <string>--rpm</string><string>max</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/tmp/macfan-daemon.log</string>
+  <key>StandardErrorPath</key><string>/tmp/macfan-daemon.log</string>
+</dict>
+</plist>

@@ -1,0 +1,6 @@
+.build/
+MacFanBar.app/
+*.xcodeproj/
+xcuserdata/
+.DS_Store
+*~
