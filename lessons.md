@@ -27,3 +27,7 @@
   firmware behavior, not a decode bug (53C observed under load).
 - 2026-09-25: Keep menu-bar control logic in a library target (MacFanUI) so
   the exact button-handler code is unit-tested without GUI automation.
+- 2026-09-25: Background jobs nohup'd from osascript-with-admin-privileges
+  die with the AppleScript session before any output; host daemons in
+  launchd (LaunchDaemon + KeepAlive) instead. Found live: user pressed
+  Start auto, daemon pid was dead seconds later with an empty log.

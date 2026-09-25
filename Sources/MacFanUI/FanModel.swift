@@ -7,6 +7,47 @@ import SwiftUI
 // target so the real control code (not copies of it) is unit-tested.
 
 public let loginItemLabel = "local.macfan.bar"
+public let daemonLabel = "local.macfan.daemon"
+public let daemonPlistPath = "/Library/LaunchDaemons/\(daemonLabel).plist"
+public let daemonBinPath = "/usr/local/bin/macfan"
+
+/// LaunchDaemon plist for the auto-boost daemon. The daemon must be hosted
+/// by launchd: background jobs nohup'd from an admin osascript die with
+/// the AppleScript session before producing any output.
+public func daemonPlistBody(binary: String = daemonBinPath, trigger: Double, release: Double, minutes: Double, rpm: String) -> String {
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0"><dict>
+    <key>Label</key><string>\(daemonLabel)</string>
+    <key>ProgramArguments</key><array><string>\(binary)</string><string>daemon</string><string>--trigger</string><string>\(trigger)</string><string>--release</string><string>\(release)</string><string>--minutes</string><string>\(minutes)</string><string>--rpm</string><string>\(rpm)</string></array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+    <key>StandardOutPath</key><string>/tmp/macfan-daemon.log</string>
+    <key>StandardErrorPath</key><string>/tmp/macfan-daemon.log</string>
+    </dict></plist>
+    """
+}
+
+public func daemonInstallScript(sourceBinary: String, trigger: Double, release: Double, minutes: Double, rpm: String) -> String {
+    "mkdir -p /usr/local/bin && cp '\(sourceBinary)' \(daemonBinPath) && chown root:wheel \(daemonBinPath) && chmod 755 \(daemonBinPath)"
+        + " && printf '%s' '\(daemonPlistBody(trigger: trigger, release: release, minutes: minutes, rpm: rpm))' > \(daemonPlistPath)"
+        + " && chown root:wheel \(daemonPlistPath) && chmod 644 \(daemonPlistPath)"
+        + " && launchctl bootout system/\(daemonLabel) 2>/dev/null; launchctl bootstrap system \(daemonPlistPath)"
+        + " && rm -f /tmp/macfan-daemon.pid"
+}
+
+public func daemonRemoveScript() -> String {
+    "launchctl bootout system/\(daemonLabel) 2>/dev/null; rm -f \(daemonPlistPath) /tmp/macfan-daemon.pid; '\(daemonBinPath)' auto 2>/dev/null; true"
+}
+
+/// Unprivileged daemon status: plist installed and launchd runs the job.
+public func daemonIsRunning() -> Bool {
+    guard FileManager.default.fileExists(atPath: daemonPlistPath) else { return false }
+    let out = runShell("launchctl print system/\(daemonLabel) 2>&1")
+    if out.contains("Could not find service") || out.contains("Bad request") { return false }
+    return out.contains("state = running")
+}
 
 public func siblingMacfan() -> String {
     let exe = Bundle.main.executableURL?.deletingLastPathComponent()
@@ -91,8 +132,7 @@ public final class FanModel: ObservableObject {
             menuTitle = "--"
             statusLine = "no temp"
         }
-        let pid = runShell("cat /tmp/macfan-daemon.pid 2>/dev/null").trimmingCharacters(in: .whitespacesAndNewlines)
-        daemonRunning = !pid.isEmpty && runShell("kill -0 \(pid) 2>/dev/null && echo alive").contains("alive")
+        daemonRunning = daemonIsRunning()
         loginItemOn = FileManager.default.fileExists(atPath: loginItemPlist().path)
     }
 
@@ -113,11 +153,12 @@ public final class FanModel: ObservableObject {
     public func toggleDaemon() {
         lastError = ""
         if daemonRunning {
-            let (_, code) = runPrivileged("kill $(cat /tmp/macfan-daemon.pid 2>/dev/null) 2>/dev/null; '\(siblingMacfan())' auto; rm -f /tmp/macfan-daemon.pid")
+            let (_, code) = runPrivileged(daemonRemoveScript())
             if code != 0 { lastError = "daemon stop failed (code \(code))" }
         } else {
-            let cmd = "nohup '\(siblingMacfan())' daemon --trigger \(trigger) --release \(releaseTemp) --minutes \(boostMinutes) --rpm \(boostRPMText) >/tmp/macfan-daemon.log 2>&1 & echo $! > /tmp/macfan-daemon.pid"
-            let (_, code) = runPrivileged(cmd)
+            let (_, code) = runPrivileged(daemonInstallScript(
+                sourceBinary: siblingMacfan(), trigger: trigger,
+                release: releaseTemp, minutes: boostMinutes, rpm: boostRPMText))
             if code != 0 { lastError = "daemon start failed (code \(code))" }
         }
         refresh()

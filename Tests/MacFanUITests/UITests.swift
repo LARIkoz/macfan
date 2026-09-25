@@ -63,4 +63,34 @@ final class FanModelTests: XCTestCase {
     func testAppleScriptQuoting() {
         XCTAssertEqual(appleScriptQuote("a'b\"c\\d"), "\"a'b\\\"c\\\\d\"")
     }
+
+    func testDaemonPlistBody() {
+        let body = daemonPlistBody(trigger: 80, release: 60, minutes: 2, rpm: "max")
+        XCTAssertTrue(body.contains(daemonLabel))
+        XCTAssertTrue(body.contains(daemonBinPath))
+        XCTAssertTrue(body.contains("<string>daemon</string>"))
+        XCTAssertTrue(body.contains("<string>80.0</string>"))
+        XCTAssertTrue(body.contains("<string>60.0</string>"))
+        XCTAssertTrue(body.contains("<string>2.0</string>"))
+        XCTAssertTrue(body.contains("<string>max</string>"))
+        XCTAssertTrue(body.contains("<key>KeepAlive</key>"))
+        XCTAssertFalse(body.contains("'"), "plist must not contain single quotes (printf quoting)")
+    }
+
+    func testDaemonScripts() {
+        let inst = daemonInstallScript(sourceBinary: "/tmp/macfan", trigger: 80, release: 60, minutes: 2, rpm: "max")
+        XCTAssertTrue(inst.contains("cp '/tmp/macfan' \(daemonBinPath)"))
+        XCTAssertTrue(inst.contains("bootstrap system \(daemonPlistPath)"))
+        let rem = daemonRemoveScript()
+        XCTAssertTrue(rem.contains("bootout system/\(daemonLabel)"))
+        XCTAssertTrue(rem.contains("rm -f \(daemonPlistPath)"))
+        XCTAssertTrue(rem.contains("'\(daemonBinPath)' auto"))
+    }
+
+    func testDaemonNotRunningWhenAbsent() throws {
+        if FileManager.default.fileExists(atPath: daemonPlistPath) {
+            throw XCTSkip("daemon plist installed on this machine")
+        }
+        XCTAssertFalse(daemonIsRunning())
+    }
 }

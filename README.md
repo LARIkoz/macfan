@@ -46,12 +46,14 @@ sudo .build/release/macfan daemon --trigger 80 --release 60 --minutes 2 --rpm ma
 Without root the daemon runs monitor-only: it logs startBoost/stopBoost
 decisions without touching the fans.
 
-Autostart template: `com.macfan.daemon.plist` (review before installing).
+Start auto in the menu installs a LaunchDaemon (`local.macfan.daemon`,
+KeepAlive, survives reboots) with the current settings baked in; Stop auto
+removes it and restores macOS fan control.
 
 ## Tests
 
 ```sh
-swift test            # 25 tests incl. live SMC reads (safe, no writes)
+swift test            # 28 tests incl. live SMC reads (safe, no writes)
 sudo MACFAN_ALLOW_WRITE=1 swift test --filter LiveSMCTests.testFanWriteRoundtrip
 ```
 
