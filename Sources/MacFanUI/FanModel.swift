@@ -136,30 +136,43 @@ public final class FanModel: ObservableObject {
         loginItemOn = FileManager.default.fileExists(atPath: loginItemPlist().path)
     }
 
+    /// Merge a privileged script's stderr into its stdout so failures
+    /// arrive with a diagnosis instead of a bare exit code.
+    private func runDiagnosed(_ script: String) -> (out: String, code: Int32) {
+        runPrivileged("{ \(script); } 2>&1")
+    }
+
+    private func failure(_ what: String, _ r: (out: String, code: Int32)) {
+        let detail = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
+        lastError = detail.isEmpty
+            ? "\(what) failed (code \(r.code))"
+            : "\(what) failed: \(detail.prefix(200))"
+    }
+
     public func boost() {
         lastError = ""
-        let (_, code) = runPrivileged("'\(siblingMacfan())' boost --rpm \(boostRPMText)")
-        if code != 0 { lastError = "boost failed (code \(code))" }
+        let r = runDiagnosed("'\(siblingMacfan())' boost --rpm \(boostRPMText)")
+        if r.code != 0 { failure("boost", r) }
         refresh()
     }
 
     public func restoreAuto() {
         lastError = ""
-        let (_, code) = runPrivileged("'\(siblingMacfan())' auto")
-        if code != 0 { lastError = "auto failed (code \(code))" }
+        let r = runDiagnosed("'\(siblingMacfan())' auto")
+        if r.code != 0 { failure("auto", r) }
         refresh()
     }
 
     public func toggleDaemon() {
         lastError = ""
         if daemonRunning {
-            let (_, code) = runPrivileged(daemonRemoveScript())
-            if code != 0 { lastError = "daemon stop failed (code \(code))" }
+            let r = runDiagnosed(daemonRemoveScript())
+            if r.code != 0 { failure("daemon stop", r) }
         } else {
-            let (_, code) = runPrivileged(daemonInstallScript(
+            let r = runDiagnosed(daemonInstallScript(
                 sourceBinary: siblingMacfan(), trigger: trigger,
                 release: releaseTemp, minutes: boostMinutes, rpm: boostRPMText))
-            if code != 0 { lastError = "daemon start failed (code \(code))" }
+            if r.code != 0 { failure("daemon start", r) }
         }
         refresh()
     }
