@@ -30,10 +30,10 @@ public func daemonPlistBody(binary: String = daemonBinPath, trigger: Double, rel
 }
 
 public func daemonInstallScript(sourceBinary: String, trigger: Double, release: Double, minutes: Double, rpm: String) -> String {
-    "mkdir -p /usr/local/bin && ([ '\(sourceBinary)' -ef \(daemonBinPath) ] || cp '\(sourceBinary)' \(daemonBinPath)) && chown root:wheel \(daemonBinPath) && chmod 755 \(daemonBinPath)"
+    "launchctl bootout system/\(daemonLabel) 2>/dev/null; sleep 2; mkdir -p /usr/local/bin && ([ '\(sourceBinary)' -ef \(daemonBinPath) ] || (rm -f \(daemonBinPath) && cp '\(sourceBinary)' \(daemonBinPath))) && chown root:wheel \(daemonBinPath) && chmod 755 \(daemonBinPath)"
         + " && printf '%s' '\(daemonPlistBody(trigger: trigger, release: release, minutes: minutes, rpm: rpm))' > \(daemonPlistPath)"
         + " && chown root:wheel \(daemonPlistPath) && chmod 644 \(daemonPlistPath)"
-        + " && launchctl bootout system/\(daemonLabel) 2>/dev/null; sleep 2; launchctl bootstrap system \(daemonPlistPath)"
+        + " && launchctl bootstrap system \(daemonPlistPath)"
         + " && rm -f /tmp/macfan-daemon.pid"
 }
 
@@ -56,7 +56,7 @@ public func sudoersLine(user: String) -> String {
 /// osascript context fails with "Bootstrap failed: 5" (wrong namespace);
 /// the menu bootstraps via sudo -n right after this succeeds.
 public func daemonSetupScript(user: String, trigger: Double, release: Double, minutes: Double, rpm: String) -> String {
-    "cp '\(stagedBinaryPath)' \(daemonBinPath) && chown root:wheel \(daemonBinPath) && chmod 755 \(daemonBinPath)"
+    "launchctl bootout system/\(daemonLabel) 2>/dev/null; sleep 2; rm -f \(daemonBinPath) && cp '\(stagedBinaryPath)' \(daemonBinPath) && chown root:wheel \(daemonBinPath) && chmod 755 \(daemonBinPath)"
         + " && printf '%s\\n' '\(sudoersLine(user: user))' > /tmp/sudoers-check && visudo -c -f /tmp/sudoers-check"
         + " && cp /tmp/sudoers-check \(sudoersPath) && chmod 440 \(sudoersPath) && rm -f /tmp/sudoers-check"
         + " && printf '%s' '\(daemonPlistBody(trigger: trigger, release: release, minutes: minutes, rpm: rpm))' > \(daemonPlistPath)"

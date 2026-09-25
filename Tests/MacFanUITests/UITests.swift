@@ -79,9 +79,12 @@ final class FanModelTests: XCTestCase {
 
     func testDaemonScripts() {
         let inst = daemonInstallScript(sourceBinary: "/tmp/macfan", trigger: 80, release: 60, minutes: 2, rpm: "max")
-        XCTAssertTrue(inst.contains("[ '/tmp/macfan' -ef \(daemonBinPath) ] || cp '/tmp/macfan' \(daemonBinPath)"))
+        XCTAssertTrue(inst.contains("[ '/tmp/macfan' -ef \(daemonBinPath) ] || (rm -f \(daemonBinPath) && cp '/tmp/macfan' \(daemonBinPath))"))
         XCTAssertTrue(inst.contains("bootstrap system \(daemonPlistPath)"))
-        XCTAssertTrue(inst.contains("sleep 2; launchctl bootstrap"))
+        XCTAssertTrue(inst.hasPrefix("launchctl bootout system/\(daemonLabel)"), "stop daemon before touching its binary")
+        let setup = daemonSetupScript(user: "tester", trigger: 80, release: 60, minutes: 2, rpm: "max")
+        XCTAssertTrue(setup.hasPrefix("launchctl bootout system/\(daemonLabel)"))
+        XCTAssertTrue(setup.contains("rm -f \(daemonBinPath) && cp"))
         let rem = daemonRemoveScript()
         XCTAssertTrue(rem.contains("bootout system/\(daemonLabel)"))
         XCTAssertTrue(rem.contains("rm -f \(daemonPlistPath)"))
