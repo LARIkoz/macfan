@@ -121,6 +121,11 @@ public func loginItemPlist(label: String = loginItemLabel) -> URL {
         .appendingPathComponent("Library/LaunchAgents/\(label).plist")
 }
 
+/// "80.0" -> "80", keeps "47.5" as is.
+public func trimNum(_ v: Double) -> String {
+    v.truncatingRemainder(dividingBy: 1) == 0 ? String(format: "%.0f", v) : String(v)
+}
+
 public func appLaunchPath() -> String {
     let bundle = Bundle.main.bundleURL.path
     if bundle.hasSuffix(".app") { return bundle }
@@ -131,6 +136,8 @@ public func appLaunchPath() -> String {
 public final class FanModel: ObservableObject {
     @Published public var menuTitle = "--"
     @Published public var statusLine = "reading…"
+    @Published public var pill = "···"
+    @Published public var boosting = false
     @Published public var daemonRunning = false
     @Published public var loginItemOn = false
     @Published public var lastError = ""
@@ -138,10 +145,18 @@ public final class FanModel: ObservableObject {
     @AppStorage("releaseTemp") public var releaseTemp = 60.0
     @AppStorage("boostMinutes") public var boostMinutes = 2.0
     @AppStorage("boostRPMText") public var boostRPMText = "max"
+    @Published public var triggerText = "80"
+    @Published public var releaseText = "60"
+    @Published public var minutesText = "2"
+    @Published public var rpmText = "max"
 
     private var smc: SMCConnection?
 
     public init() {
+        triggerText = trimNum(trigger)
+        releaseText = trimNum(releaseTemp)
+        minutesText = trimNum(boostMinutes)
+        rpmText = boostRPMText
         refresh()
         Task { [weak self] in
             while let self, !Task.isCancelled {
@@ -151,21 +166,37 @@ public final class FanModel: ObservableObject {
         }
     }
 
+    /// Parse visible settings back into stored values. Called on submit
+    /// and before any action, so edits always apply even without Return.
+    public func commitSettings() {
+        if let v = Double(triggerText), v > 0, v < 120 { trigger = v }
+        if let v = Double(releaseText), v > 0, v < 120 { releaseTemp = v }
+        if let v = Double(minutesText), v > 0, v <= 60 { boostMinutes = v }
+        if !rpmText.isEmpty { boostRPMText = rpmText }
+        triggerText = trimNum(trigger)
+        releaseText = trimNum(releaseTemp)
+        minutesText = trimNum(boostMinutes)
+        rpmText = boostRPMText
+    }
+
     public func refresh() {
         if smc == nil { smc = try? SMCConnection() }
         guard let smc else { statusLine = "no SMC"; return }
         let cpu = (try? readCPUTemps(smc)) ?? []
         let fans = readFans(smc)
-        if let h = hottestCPU(cpu) {
-            menuTitle = String(format: "%.0f°", h.celsius)
-            let rpm = fans.isEmpty ? "no fans" : fans.map { String($0.actualRPM) }.joined(separator: "/") + " rpm"
-            statusLine = String(format: "%.1fC %@ · %@", h.celsius, h.key, rpm)
-        } else {
-            menuTitle = "--"
-            statusLine = "no temp"
-        }
+        boosting = fans.contains { $0.mode == "forced" }
         daemonRunning = daemonIsRunning()
         loginItemOn = FileManager.default.fileExists(atPath: loginItemPlist().path)
+        guard let h = hottestCPU(cpu) else {
+            menuTitle = "--"
+            statusLine = "no temp"
+            pill = "···"
+            return
+        }
+        let rpm = fans.isEmpty ? "no fans" : fans.map { String($0.actualRPM) }.joined(separator: "/") + " rpm"
+        statusLine = String(format: "%.1fC %@ · %@", h.celsius, h.key, rpm)
+        menuTitle = String(format: "%@%.0f°", boosting ? "● " : "", h.celsius)
+        pill = boosting ? "● BOOSTING" : (daemonRunning ? "○ Auto · watching" : "○ Manual")
     }
 
     /// Merge a privileged script's stderr into its stdout so failures
@@ -183,6 +214,7 @@ public final class FanModel: ObservableObject {
 
     public func boost() {
         lastError = ""
+        commitSettings()
         if daemonRunning {
             do {
                 _ = try sendManualRequest(action: "boost", rpm: boostRPMText, seconds: boostMinutes * 60)
@@ -201,6 +233,7 @@ public final class FanModel: ObservableObject {
 
     public func restoreAuto() {
         lastError = ""
+        commitSettings()
         if daemonRunning {
             do {
                 _ = try sendManualRequest(action: "auto", rpm: boostRPMText, seconds: 0)
@@ -232,6 +265,7 @@ public final class FanModel: ObservableObject {
 
     public func toggleDaemon() {
         lastError = ""
+        commitSettings()
         if daemonRunning {
             var r = sudoN("/bin/launchctl bootout system/\(daemonLabel)")
             if r.code != 0 {

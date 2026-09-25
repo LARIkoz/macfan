@@ -60,6 +60,42 @@ final class FanModelTests: XCTestCase {
         d.removeObject(forKey: "boostRPMText")
     }
 
+    func testTrimNum() {
+        XCTAssertEqual(trimNum(80), "80")
+        XCTAssertEqual(trimNum(47.5), "47.5")
+        XCTAssertEqual(trimNum(2.0), "2")
+    }
+
+    @MainActor
+    func testCommitSettings() {
+        let m = FanModel()
+        m.triggerText = "85"
+        m.releaseText = "55"
+        m.minutesText = "3"
+        m.rpmText = "4000"
+        m.commitSettings()
+        XCTAssertEqual(m.trigger, 85)
+        XCTAssertEqual(m.releaseTemp, 55)
+        XCTAssertEqual(m.boostMinutes, 3)
+        XCTAssertEqual(m.boostRPMText, "4000")
+        m.triggerText = "junk"
+        m.commitSettings()
+        XCTAssertEqual(m.trigger, 85, "invalid input must keep last good value")
+        XCTAssertEqual(m.triggerText, "85", "field must snap back to stored value")
+        let d = UserDefaults.standard
+        d.removeObject(forKey: "trigger")
+        d.removeObject(forKey: "releaseTemp")
+        d.removeObject(forKey: "boostMinutes")
+        d.removeObject(forKey: "boostRPMText")
+    }
+
+    @MainActor
+    func testRefreshSetsPill() {
+        let m = FanModel()
+        m.refresh()
+        XCTAssertTrue(["● BOOSTING", "○ Auto · watching", "○ Manual"].contains(m.pill), "unexpected pill: \(m.pill)")
+    }
+
     func testAppleScriptQuoting() {
         XCTAssertEqual(appleScriptQuote("a'b\"c\\d"), "\"a'b\\\"c\\\\d\"")
     }

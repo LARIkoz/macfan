@@ -3,53 +3,59 @@ import MacFanUI
 import SwiftUI
 
 // Thin menu-bar shell; all state and actions live in FanModel (tested).
+// Deliberately vertical: multi-column containers misrender in this popover,
+// so every row is a single full-width element.
+
+struct SettingRow: View {
+    let label: String
+    @Binding var text: String
+    var onSubmit: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            TextField("", text: $text, onCommit: onSubmit)
+                .textFieldStyle(.roundedBorder)
+        }
+    }
+}
 
 struct MenuView: View {
     @ObservedObject var model: FanModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(model.statusLine).font(.headline).lineLimit(1)
-            HStack {
-                Button("Boost now") { model.boost() }
-                Button("Auto") { model.restoreAuto() }
-                Spacer()
-                Button(model.daemonRunning ? "Stop auto" : "Start auto") { model.toggleDaemon() }
-            }
+            Text((model.boosting ? "● BOOSTING · " : "") + model.statusLine)
+                .font(.callout.bold())
+                .foregroundStyle(model.boosting ? .orange : .primary)
+                .lineLimit(2)
+            Divider()
+            Button("Boost now") { model.boost() }
+                .buttonStyle(.borderedProminent)
+                .frame(maxWidth: .infinity)
+            Button("Auto") { model.restoreAuto() }
+                .buttonStyle(.bordered)
+                .frame(maxWidth: .infinity)
+            Button(model.daemonRunning ? "Stop auto" : "Start auto") { model.toggleDaemon() }
+                .buttonStyle(.bordered)
+                .frame(maxWidth: .infinity)
             Toggle("Launch at login", isOn: Binding(
                 get: { model.loginItemOn },
                 set: { _ in model.toggleLoginItem() }
             ))
             Divider()
-            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 4) {
-                GridRow {
-                    Text("Trigger").foregroundStyle(.secondary)
-                    TextField("80", value: $model.trigger, format: .number).frame(width: 56)
-                    Text("C").foregroundStyle(.secondary)
-                }
-                GridRow {
-                    Text("Release").foregroundStyle(.secondary)
-                    TextField("60", value: $model.releaseTemp, format: .number).frame(width: 56)
-                    Text("C").foregroundStyle(.secondary)
-                }
-                GridRow {
-                    Text("Boost").foregroundStyle(.secondary)
-                    TextField("2", value: $model.boostMinutes, format: .number).frame(width: 56)
-                    Text("min").foregroundStyle(.secondary)
-                }
-                GridRow {
-                    Text("Fan RPM").foregroundStyle(.secondary)
-                    TextField("max", text: $model.boostRPMText).frame(width: 56)
-                    Text("").foregroundStyle(.secondary)
-                }
-            }
+            SettingRow(label: "Trigger temp (°C)", text: $model.triggerText) { model.commitSettings() }
+            SettingRow(label: "Release temp (°C)", text: $model.releaseText) { model.commitSettings() }
+            SettingRow(label: "Boost minutes", text: $model.minutesText) { model.commitSettings() }
+            SettingRow(label: "Fan RPM (number or max)", text: $model.rpmText) { model.commitSettings() }
             if !model.lastError.isEmpty {
-                Text(model.lastError).foregroundStyle(.red).font(.caption).lineLimit(2)
+                Text(model.lastError).foregroundStyle(.red).font(.caption).lineLimit(3)
             }
             Divider()
             Button("Quit") { NSApplication.shared.terminate(nil) }
+                .frame(maxWidth: .infinity)
         }
-        .padding(12)
+        .padding(14)
         .frame(width: 280)
         .task { model.refresh() }
     }
@@ -65,5 +71,8 @@ struct MacFanBarApp: App {
         } label: {
             Text(model.menuTitle)
         }
+        // Window style is mandatory: the automatic style flattens controls
+        // into native menu rows (buttons lose bezels, text fields vanish).
+        .menuBarExtraStyle(.window)
     }
 }
