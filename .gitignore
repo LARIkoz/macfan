@@ -4,3 +4,7 @@ MacFanBar.app/
 xcuserdata/
 .DS_Store
 *~
+*.env
+keys.env
+*.key
+*.pem
