@@ -51,3 +51,7 @@
   stack, text fields vanish. Always pin .window for control popovers.
 - 2026-09-25: Direct SMC writes fight the daemon's holds (it reasserts);
   route CLI boost/auto through the daemon channel whenever it runs.
+- 2026-10-06: Base M1 (MacBookPro17,1, MacBookAir10,1, Macmini9,1) uses different
+  SMC temperature keys than M1 Pro/Max (MacBookPro18,x): Te0a/Te3a (E-cores),
+  Tp2a..Tp9a (P-cores), Tc0a..Tcaa (Core dies) instead of Tp09/Tp0T/Tp01..Tp0b.
+  Probing both sets keeps universal M1 coverage without model guesswork.
