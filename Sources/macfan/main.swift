@@ -27,7 +27,7 @@ func usage() -> Never {
       boost --rpm N [--fan I] [--seconds S] [--json]   force RPM (root)
       max [--fan I] [--seconds S] [--json]             force max RPM (root)
       auto [--fan I] [--json]         restore macOS control (root)
-      daemon [--trigger 80] [--release 60] [--minutes 2] [--rpm max|N]
+      daemon [--trigger 70] [--release 60] [--minutes 2] [--rpm max|N]
              [--interval 1] [--json-log] [--once]      auto-boost loop (root for writes)
       install-daemon [same daemon options]            install LaunchDaemon (root)
       uninstall-daemon                                remove LaunchDaemon (root)
@@ -118,8 +118,19 @@ struct DaemonLog: Encodable {
     }
 }
 
+/// Keep the LaunchDaemon plist aligned with the live menu file so a reboot
+/// does not revive the previous trigger. launchd keeps the running process;
+/// this write does not restart it.
+func persistDaemonPolicy(_ config: BoostConfig, rpmText: String) {
+    let body = daemonPlistBody(trigger: config.triggerC, release: config.releaseC,
+                               minutes: config.maxBoostSeconds / 60, rpm: rpmText)
+    let url = URL(fileURLWithPath: daemonPlistPath)
+    if (try? String(contentsOf: url, encoding: .utf8)) == body { return }
+    try? body.write(to: url, atomically: true, encoding: .utf8)
+}
+
 func runDaemon(_ o: Opts) {
-    let trigger = Double(o.values["trigger"] ?? "80") ?? 80
+    let trigger = Double(o.values["trigger"] ?? "70") ?? 70
     let release = Double(o.values["release"] ?? "60") ?? 60
     let minutes = Double(o.values["minutes"] ?? "2") ?? 2
     let interval = Double(o.values["interval"] ?? "1") ?? 1
@@ -130,7 +141,7 @@ func runDaemon(_ o: Opts) {
     if o.values["rpm"] != nil, rpmOpt != "max", boostRPM == nil {
         fail("--rpm must be 'max' or a number")
     }
-    let config: BoostConfig
+    var config: BoostConfig
     do {
         config = try BoostConfig(triggerC: trigger, releaseC: release,
                                  maxBoostSeconds: minutes * 60, pollSeconds: interval,
@@ -138,6 +149,7 @@ func runDaemon(_ o: Opts) {
     } catch {
         fail("bad config: \(error)", code: 64)
     }
+    var rpmText = rpmOpt
 
     signal(SIGINT, macfanSignalHandler)
     signal(SIGTERM, macfanSignalHandler)
@@ -152,41 +164,75 @@ func runDaemon(_ o: Opts) {
     df.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     var phase = BoostPhase.idle
     var keepalive = 0
-    let boostTarget: Double = boostRPM ?? Double(fans.map(\.maxRPM).max() ?? 0)
+    var boostTarget: Double = boostRPM ?? Double(fans.map(\.maxRPM).max() ?? 0)
+    var lastBadAutoConfig = false
     var lastManualID: String?
     var manualUntil: Date?
     var manualRPM = boostTarget
+    var manualPercent: Int?
     var manualKeepalive = 0
+    var policyOn = true
 
     if !jsonLog {
-        print("macfan daemon: trigger=\(trigger)C release=\(release)C boost=\(minutes)min rpm=\(rpmOpt) interval=\(interval)s")
+        print("macfan daemon: trigger=\(trigger)C release=\(release)C hold-until-release sensor-cap=\(minutes)min rpm=\(rpmOpt) interval=\(interval)s")
     }
     while true {
+        if let file = readAutoConfig() {
+            if let next = boostConfig(from: file, pollSeconds: config.pollSeconds) {
+                lastBadAutoConfig = false
+                if next.triggerC != config.triggerC || next.releaseC != config.releaseC
+                    || next.maxBoostSeconds != config.maxBoostSeconds || next.boostRPM != config.boostRPM {
+                    config = next
+                    rpmText = file.rpm
+                    boostTarget = next.boostRPM ?? Double(fans.map(\.maxRPM).max() ?? 0)
+                    if canWrite { persistDaemonPolicy(config, rpmText: rpmText) }
+                    if !jsonLog {
+                        print("macfan config: trigger=\(config.triggerC)C release=\(config.releaseC)C hold-until-release sensor-cap=\(config.maxBoostSeconds / 60)min rpm=\(rpmText)")
+                        fflush(stdout)
+                    }
+                }
+            } else if !lastBadAutoConfig {
+                lastBadAutoConfig = true
+                printErr("macfan: ignoring auto config, release must be below trigger")
+            }
+        }
         let cpu = (try? readCPUTemps(smc)) ?? []
         let hot = hottestCPU(cpu)
         fans = readFans(smc)
         let now = Date()
         if let req = claimManualRequest(), req.id != lastManualID {
             lastManualID = req.id
-            let rpm = resolveRPM(req.rpm, maxima: fans.map(\.maxRPM)) ?? boostTarget
             if req.action == "boost" {
-                manualUntil = now.addingTimeInterval(max(1, req.seconds))
-                manualRPM = rpm
+                // seconds <= 0 holds until Fans auto or another power pick.
+                // A positive duration is the timed "Boost now" path.
+                manualUntil = req.seconds <= 0 ? .distantFuture : now.addingTimeInterval(req.seconds)
                 manualKeepalive = 0
+                manualPercent = powerPercent(in: req.rpm)
+                if manualPercent == nil {
+                    manualRPM = resolveRPM(req.rpm, maxima: fans.map(\.maxRPM)) ?? boostTarget
+                }
                 if canWrite {
                     do {
-                        _ = try boostFans(smc, rpm: rpm)
-                        try? writeManualResult(ManualResult(id: req.id, ok: true, detail: "boosting \(Int(rpm))rpm for \(Int(req.seconds))s"))
+                        if let pct = manualPercent {
+                            _ = try boostFans(smc, rpm: 0, powerPercent: pct)
+                            try? writeManualResult(ManualResult(id: req.id, ok: true, detail: "holding \(pct)%"))
+                        } else {
+                            _ = try boostFans(smc, rpm: manualRPM)
+                            try? writeManualResult(ManualResult(id: req.id, ok: true, detail: "boosting \(Int(manualRPM))rpm for \(Int(req.seconds))s"))
+                        }
                     } catch {
                         manualUntil = nil
+                        manualPercent = nil
                         try? writeManualResult(ManualResult(id: req.id, ok: false, detail: "\(error)"))
                     }
                 } else {
                     manualUntil = nil
+                    manualPercent = nil
                     try? writeManualResult(ManualResult(id: req.id, ok: false, detail: "daemon has no root, cannot write fans"))
                 }
             } else if req.action == "auto" {
                 manualUntil = nil
+                manualPercent = nil
                 if canWrite {
                     do {
                         _ = try restoreAuto(smc)
@@ -212,11 +258,29 @@ func runDaemon(_ o: Opts) {
                 manualKeepalive += 1
                 if canWrite, manualKeepalive >= 5 {
                     manualKeepalive = 0
-                    _ = try? boostFans(smc, rpm: manualRPM)
+                    if let pct = manualPercent {
+                        _ = try? boostFans(smc, rpm: 0, powerPercent: pct)
+                    } else {
+                        _ = try? boostFans(smc, rpm: manualRPM)
+                    }
                 }
             }
         }
-        let tick = manualHold ? BoostTick(phase: phase, action: .none)
+        let enabled = readAutoPolicy()
+        if enabled != policyOn {
+            policyOn = enabled
+            if !jsonLog {
+                print("macfan policy: auto-boost \(enabled ? "on" : "off")")
+                fflush(stdout)
+            }
+        }
+        // Pausing the temperature rule releases an automatic boost only.
+        // A power hold (manualUntil) keeps its RPM.
+        if !enabled && !manualHold && phase != .idle {
+            if canWrite { _ = try? restoreAuto(smc) }
+            phase = .idle
+        }
+        let tick = (manualHold || !enabled) ? BoostTick(phase: manualHold ? phase : .idle, action: .none)
             : boostNext(tempC: hot?.celsius, now: now, phase: phase, config: config)
         phase = tick.phase
         var actionName = manualHold ? "manual" : "none"
@@ -349,10 +413,14 @@ case "boost", "max":
     if cmd == "max" {
         rpm = Double(fans.map(\.maxRPM).max() ?? 0)
     } else {
-        guard let s = o.values["rpm"], let v = resolveRPM(s, maxima: fans.map(\.maxRPM)) else {
-            fail("boost needs --rpm N or --rpm max", code: 64)
+        guard let s = o.values["rpm"] else { fail("boost needs --rpm N, --rpm max, or --rpm N%", code: 64) }
+        if powerPercent(in: s) != nil {
+            rpm = 0
+        } else if let v = resolveRPM(s, maxima: fans.map(\.maxRPM)) {
+            rpm = v
+        } else {
+            fail("boost needs --rpm N, --rpm max, or --rpm N%", code: 64)
         }
-        rpm = v
     }
     let fan = o.values["fan"].flatMap(Int.init)
     let seconds = o.values["seconds"].flatMap(Double.init)
@@ -367,7 +435,8 @@ case "boost", "max":
         }
     }
     do {
-        let res = try boostFans(smc, rpm: rpm, fan: fan)
+        let pct = powerPercent(in: o.values["rpm"] ?? "")
+        let res = try boostFans(smc, rpm: rpm, fan: fan, powerPercent: pct)
         if wantJSON { jsonPrint(res) } else {
             for r in res { print("fan \(r.fan): forced to \(r.targetRPM) rpm (min=\(r.minRPM) max=\(r.maxRPM))") }
         }
@@ -416,7 +485,7 @@ case "install-daemon":
     }
     exe = URL(fileURLWithPath: exe).standardized.path
     guard FileManager.default.fileExists(atPath: exe) else { fail("cannot locate own binary at \(exe)") }
-    let it = Double(o.values["trigger"] ?? "80") ?? 80
+    let it = Double(o.values["trigger"] ?? "70") ?? 70
     let ir = Double(o.values["release"] ?? "60") ?? 60
     let im = Double(o.values["minutes"] ?? "2") ?? 2
     let rpmText = o.values["rpm"] ?? "max"

@@ -1,10 +1,12 @@
 # MacFan
 
 Free macOS fan controller in Swift. Starts the fans BEFORE throttling:
-when the hottest CPU core hits the trigger, MacFan forces boost RPM for
-up to N minutes or until the temperature falls to the release point.
+when the hottest CPU core hits the trigger, MacFan forces max RPM
+until the temperature falls to the release point. The minute setting
+does not cut a hot auto-boost. It is only the cap used when the CPU
+sensor stops answering.
 
-Defaults: trigger 80C, release 60C, 2 minutes, max RPM.
+Defaults: trigger 70C, release 60C, 2-minute sensor-loss cap, max RPM.
 
 ## Build
 
@@ -13,17 +15,63 @@ swift build -c release
 ```
 
 Binaries: `.build/release/macfan` (CLI + daemon), `.build/release/MacFanBar`
-(menu-bar app). No dependencies beyond system frameworks.
+(menu-bar app). No dependencies beyond system frameworks. Do not launch
+the raw `MacFanBar` binary. See Open.
 
-Menu-bar .app bundle (no dock icon, hottest temp shown in the bar):
+## Open
+
+The app to launch is `MacFanBar.app` in this directory. It has no Dock
+icon and no standalone window. The menu-bar mark is the whole-degree
+temperature plus a three-blade fan the height of the digits, on their
+right. The fan spins only while MacFan is forcing the fans. The name
+MacFan appears only inside the panel.
 
 ```sh
 sh pack-app.sh && open MacFanBar.app
 ```
 
-The menu is minimal: status line, Boost now / Auto / Start auto buttons,
-a Launch at login toggle (LaunchAgent, no signing needed), four settings
-(trigger / release / minutes / RPM), Quit.
+`pack-app.sh` is required. It sets the bundle id to `local.macfan.menu`
+and ad-hoc signs the bundle so `Info.plist` is bound to the binary.
+Running `.build/release/MacFanBar` directly leaves a linker signature
+with an unbound plist. Control Center then hides the status item and
+the app looks like it never opened.
+
+Do not switch the bundle id back to `local.macfan.bar`. On this Mac that
+id is stored inside another app's disallowed menu-bar record
+(`com.stablyai.orca`, in
+`~/Library/Group Containers/group.com.apple.controlcenter/Library/Preferences/group.com.apple.controlcenter.plist`).
+Control Center hides MacFan because of that foreign record even when
+MacFan's own entry is allowed. At launch the app removes its current
+bundle id from every other app's disallowed `menuItemLocations`. The
+first launch also copies `~/Library/Preferences/local.macfan.bar.plist`
+to `local.macfan.menu.plist` when the new file is missing, so the live
+trigger and release stay as the user left them.
+
+Login is already installed:
+`~/Library/LaunchAgents/local.macfan.bar.plist` runs
+`/usr/bin/open -a` this app at login (`RunAtLoad`). The agent label
+stays `local.macfan.bar`; only the app bundle id changed. `open`
+returns at once, so `launchctl` shows the agent as exited. That is
+expected. The app process keeps running.
+
+A fullscreen app hides the system menu bar. Move the pointer to the top
+edge of the screen. The temperature mark is with the other status items
+(on this Mac, just left of Stats).
+
+Quit only with Выход in the panel. Do not bind
+`MenuBarExtra(isInserted:)`: a stored "hidden" value removes the only
+UI and leaves a live process with nothing on screen. Do not replace the
+extra with a raw AppKit `NSStatusItem`. On macOS 26 that item lands on
+a phantom row (about y=-1). The visible status row, including Stats, is
+about y=-59. Check menu bar 2 of process MacFanBar, not Control
+Center's menu bar.
+
+The panel is one mode at a time. "Как в macOS" is stock macOS fan
+control and clears the others. 25 / 50 / 75 / 100 hold that fraction of
+each fan's range. "Автобуст" watches the trigger temperature and then
+forces max RPM until the release temperature. Pressing the active mode
+again returns to Mac. Trigger and release fields show only while
+auto-boost is the mode.
 
 ## Use (no root needed for monitoring)
 
@@ -40,20 +88,46 @@ a Launch at login toggle (LaunchAgent, no signing needed), four settings
 sudo .build/release/macfan boost --rpm 4000 --seconds 10  # force, then auto
 sudo .build/release/macfan max --seconds 30               # max RPM, then auto
 sudo .build/release/macfan auto                           # restore macOS control
-sudo .build/release/macfan daemon --trigger 80 --release 60 --minutes 2 --rpm max
+sudo .build/release/macfan daemon --trigger 70 --release 60 --minutes 2 --rpm max
 ```
+
+The `daemon` line is the first-install fallback. Once the menu has
+written `/tmp/macfan-auto.json`, that file wins on the next poll. Do
+not reinstall the daemon to change temperatures, and do not overwrite
+the stored trigger and release.
 
 Without root the daemon runs monitor-only: it logs startBoost/stopBoost
 decisions without touching the fans.
 
-Start auto in the menu installs a LaunchDaemon (`local.macfan.daemon`,
-KeepAlive, survives reboots) with the current settings baked in; Stop auto
-removes it and restores macOS fan control. One password at install, then
-Boost now / Auto go through the daemon with no further prompts
-(`macfan manual --rpm max --seconds 120` does the same from the terminal).
-`macfan boost`/`max`/`auto` also prefer the daemon channel when it runs
-(promptless, no fighting the daemon's own holds) and fall back to direct
-writes otherwise (root, prompts every time from the menu).
+The installed writer is `/usr/local/bin/macfan`, kept by LaunchDaemon
+`system/local.macfan.daemon`. Menu clicks call it with `sudo -n`.
+There is no administrator password dialog on a click. Turning a mode
+off does not remove the daemon. If it is not running, the menu starts
+it the same way.
+
+The panel keeps one mode:
+
+- "Как в macOS" restores the stock fan curve at once. This is the menu
+  action that releases a power hold.
+- 25 / 50 / 75 / 100 hold that fraction of each fan's own min–max.
+  The hold has no timer.
+- "Автобуст" arms the temperature rule. Fans stay at max RPM while the
+  hottest CPU core remains above the release temperature, after the
+  trigger has been reached. "Старт °C" and "Стоп °C" appear only in
+  this mode. The menu writes `/tmp/macfan-auto.json`; the daemon
+  rereads it every poll. If release is not below the trigger, the file
+  is left unchanged.
+
+Pressing the lit power step or the lit "Автобуст" button returns to
+"Как в macOS" and clears the hold. A power step and Автобуст are not
+on together. `/tmp/macfan-policy` is `off` during a power hold and
+while Mac is in control. A missing file, or `on`, means the
+temperature rule is armed.
+
+`boost` and `max` with a positive duration are timed CLI boosts. They
+are not a menu button. When the daemon is already running, `boost`,
+`max`, and `auto` go through it and do not fight its hold. `auto` is
+the same restore as "Как в macOS".
 
 ## Tests
 

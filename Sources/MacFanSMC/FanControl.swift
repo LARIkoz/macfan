@@ -31,6 +31,31 @@ public func clampRPM(_ rpm: Double, fan: FanStatus) -> Int {
     return Int(min(max(rpm, Double(lo)), Double(fan.maxRPM)).rounded())
 }
 
+/// 0% is this fan's minimum, 100% its maximum. The SMC rejects a target
+/// below min, so 0% cannot mean "stopped".
+public func rpmForPowerPercent(_ percent: Int, minRPM: Int, maxRPM: Int) -> Int {
+    let p = min(100, max(0, percent))
+    guard maxRPM > minRPM else { return max(0, maxRPM) }
+    return minRPM + (maxRPM - minRPM) * p / 100
+}
+
+/// Snap a fan target to 25/50/75/100. nil when it isn't one of those steps
+/// (including the minimum, which is Mac's own floor, not a power mode).
+public func nearestPowerStep(targetRPM: Int, minRPM: Int, maxRPM: Int) -> Int? {
+    guard maxRPM > minRPM else { return nil }
+    let pct = Double(targetRPM - minRPM) / Double(maxRPM - minRPM) * 100
+    let steps = [25, 50, 75, 100]
+    guard let best = steps.min(by: { abs(Double($0) - pct) < abs(Double($1) - pct) }) else { return nil }
+    return abs(Double(best) - pct) <= 12 ? best : nil
+}
+
+/// "25%" → 25. Anything else, including "max" and a bare number, is nil.
+public func powerPercent(in text: String) -> Int? {
+    let t = text.trimmingCharacters(in: .whitespaces)
+    guard t.hasSuffix("%"), let n = Int(t.dropLast()), (0...100).contains(n) else { return nil }
+    return n
+}
+
 /// Force one fan to manual mode, with Ftst fallback when direct fails.
 public func enableManualMode(_ smc: SMCConnection, fan: Int, ftstTimeout: TimeInterval = 10) throws {
     guard let modeKey = resolveModeKey(smc, fan) else { throw FanControlError.noModeKey(fan: fan) }
@@ -79,7 +104,9 @@ public struct BoostResult: Sendable, Encodable {
 }
 
 /// Force fans to a target RPM. Pass nil to select every fan.
-public func boostFans(_ smc: SMCConnection, rpm: Double, fan: Int? = nil) throws -> [BoostResult] {
+/// `powerPercent` sets each fan to that fraction of its own min…max span
+/// and ignores `rpm`.
+public func boostFans(_ smc: SMCConnection, rpm: Double, fan: Int? = nil, powerPercent: Int? = nil) throws -> [BoostResult] {
     try requireRoot()
     let fans = readFans(smc)
     guard !fans.isEmpty else { throw FanControlError.noFans }
@@ -92,7 +119,8 @@ public func boostFans(_ smc: SMCConnection, rpm: Double, fan: Int? = nil) throws
     }
     var out: [BoostResult] = []
     for f in targets {
-        let clamped = clampRPM(rpm, fan: f)
+        let clamped = powerPercent.map { rpmForPowerPercent($0, minRPM: f.minRPM, maxRPM: f.maxRPM) }
+            ?? clampRPM(rpm, fan: f)
         try enableManualMode(smc, fan: f.index)
         try writeTargetRPM(smc, fan: f.index, rpm: Double(clamped))
         out.append(BoostResult(fan: f.index, mode: "forced", targetRPM: clamped, minRPM: f.minRPM, maxRPM: f.maxRPM))

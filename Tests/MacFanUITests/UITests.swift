@@ -43,6 +43,23 @@ final class FanModelTests: XCTestCase {
     }
 
     @MainActor
+    func testStockTrigger80MigratesOnce() {
+        let d = UserDefaults.standard
+        d.set(false, forKey: "triggerPolicy70")
+        d.set(80.0, forKey: "trigger")
+        let migrated = FanModel()
+        XCTAssertEqual(migrated.trigger, 70)
+        XCTAssertEqual(migrated.triggerText, "70")
+        XCTAssertTrue(d.bool(forKey: "triggerPolicy70"))
+        d.set(false, forKey: "triggerPolicy70")
+        d.set(75.0, forKey: "trigger")
+        let custom = FanModel()
+        XCTAssertEqual(custom.trigger, 75, "a trigger the user set must survive the one-time move")
+        d.removeObject(forKey: "trigger")
+        d.removeObject(forKey: "triggerPolicy70")
+    }
+
+    @MainActor
     func testSettingsPersist() {
         let m = FanModel()
         m.trigger = 85

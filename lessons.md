@@ -51,6 +51,58 @@
   stack, text fields vanish. Always pin .window for control popovers.
 - 2026-09-25: Direct SMC writes fight the daemon's holds (it reasserts);
   route CLI boost/auto through the daemon channel whenever it runs.
+- 2026-09-27: A macOS bordered button ignores .frame(maxWidth:) on itself
+  and stays as wide as its title, so a stack of Boost / Fans auto /
+  Stop looks centered and uneven next to full-width fields. Put
+  .frame(maxWidth: .infinity) on the label text inside the button.
+- 2026-09-27: Menu fields live in UserDefaults and do not change a daemon
+  that was launched with different arguments. At 67C with the menu set
+  to trigger 60 the fans stayed at 0 because the process was still
+  `--trigger 70`. The daemon rereads `/tmp/macfan-auto.json` every poll.
+- 2026-09-27: A 2-minute boost cap returns the fans to macOS while the
+  CPU is still at 65–70C (two live stops at 65.6C and 70.3C, then 74–78C
+  a minute later). Hold until release. Use the clock only when the
+  sensor reading is missing. The old 80C trigger also waits until Apple
+  has sometimes already started the fans; 70C starts while they are still
+  at 0. Release 60C stays, because this machine's no-fan floor is ~55–65C.
+- 2026-10-05: The menu-bar app "does not open" when Control Center hides
+  its only status item. Two separate causes, both required:
+  1. A linker-signed binary with Info.plist unbound (identifier
+     `MacFanBar`, not the bundle id) is not mapped to a menu-bar app.
+     `pack-app.sh` must `codesign --force --sign -` the bundle after
+     writing Info.plist. Do not launch `.build/release/MacFanBar`.
+  2. Bundle id `local.macfan.bar` is listed in `com.stablyai.orca`'s
+     disallowed `menuItemLocations` in
+     `~/Library/Group Containers/group.com.apple.controlcenter/Library/Preferences/group.com.apple.controlcenter.plist`.
+     Control Center logs `Moving host to blocked list` and
+     `Requesting blocked host to not be visible`, then
+     `NSStatusItemChangeVisibilityAction` visibility=0. MenuBarExtra
+     then quits (`terminating on removal`) or, with `isInserted`, stays
+     alive and draws nothing. The live bundle id is `local.macfan.menu`.
+     Do not revert it. On launch, strip this bundle id from every other
+     app's disallowed locations, and copy
+     `~/Library/Preferences/local.macfan.bar.plist` to
+     `local.macfan.menu.plist` once so the stored trigger and release
+     are not replaced by the 70/60 code defaults. At the bundle-id
+     switch those stored values were trigger 80 and release 50. A
+     recheck later the same day read trigger 80, release 70,
+     `/tmp/macfan-policy` off, and both fans forced at the 50% step
+     (targets about 3423 and 3637). Do not write release back to 50
+     and do not clear that hold.
+     A raw AppKit NSStatusItem on macOS 26.5 lands at about y=-1 (phantom);
+     visible status items, including Stats, sit at about y=-59. Keep
+     SwiftUI MenuBarExtra, style `.window`, no `isInserted` binding.
+     `applicationShouldTerminate` must cancel unless the user chose Выход.
+     Login agent label stays `local.macfan.bar` and only `open -a`s the
+     .app; `open` exiting 0 is normal. A fullscreen app (Orca here) covers
+     the menu bar until the pointer touches the top edge. The mark is one
+     template image: digits, then a three-blade fan the height of those
+     digits. A 5pt fan rasterizes into a caret. It spins only while a fan
+     is forced (12 frames, 140ms). A separate SF Symbol becomes a
+     full-height icon on the left. Verify with the item's AX position on
+     menu bar 2 of process MacFanBar (y near -59, non-zero width) and a
+     screenshot of the revealed bar, not with Control Center's own menu
+     bar (third-party items there are size 0).
 - 2026-10-06: Base M1 (MacBookPro17,1, MacBookAir10,1, Macmini9,1) uses different
   SMC temperature keys than M1 Pro/Max (MacBookPro18,x): Te0a/Te3a (E-cores),
   Tp2a..Tp9a (P-cores), Tc0a..Tcaa (Core dies) instead of Tp09/Tp0T/Tp01..Tp0b.

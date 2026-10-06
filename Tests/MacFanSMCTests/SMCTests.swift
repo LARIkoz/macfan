@@ -80,12 +80,22 @@ final class BoostEngineTests: XCTestCase {
         XCTAssertEqual(t.phase, .idle)
     }
 
-    func testBoostingStopsOnTimeout() {
+    func testHotBoostIgnoresTimeout() {
         let since = Date().addingTimeInterval(-121)
         let t = boostNext(tempC: 95, now: Date(), phase: .boosting(since: since), config: cfg)
+        XCTAssertEqual(t.action, .keepBoost)
+        guard case .boosting = t.phase else {
+            XCTFail("expected to stay boosting, got \(t.phase)")
+            return
+        }
+    }
+
+    func testNilTempStopsAfterSafetyCap() {
+        let since = Date().addingTimeInterval(-121)
+        let t = boostNext(tempC: nil, now: Date(), phase: .boosting(since: since), config: cfg)
         if case .stopBoost(let r) = t.action {
             XCTAssertTrue(r.contains("120"))
-        } else { XCTFail("expected timeout stopBoost, got \(t.action)") }
+        } else { XCTFail("expected sensor-loss timeout, got \(t.action)") }
         XCTAssertEqual(t.phase, .idle)
     }
 
@@ -98,6 +108,21 @@ final class BoostEngineTests: XCTestCase {
         let since = Date()
         let t = boostNext(tempC: nil, now: since.addingTimeInterval(5), phase: .boosting(since: since), config: cfg)
         XCTAssertEqual(t.action, .keepBoost)
+    }
+
+    func testAutoConfigRoundtrip() throws {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macfan-auto-\(UUID().uuidString).json").path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let file = AutoConfig(trigger: 60, release: 50, minutes: 2, rpm: "max")
+        try writeAutoConfig(file, path: path)
+        XCTAssertEqual(readAutoConfig(path: path), file)
+        let cfg = boostConfig(from: file, pollSeconds: 1)
+        XCTAssertEqual(cfg?.triggerC, 60)
+        XCTAssertEqual(cfg?.releaseC, 50)
+        XCTAssertNil(cfg?.boostRPM)
+        XCTAssertNil(boostConfig(from: AutoConfig(trigger: 50, release: 60, minutes: 2, rpm: "max"), pollSeconds: 1))
+        XCTAssertNil(boostConfig(from: AutoConfig(trigger: 60, release: 50, minutes: 2, rpm: "fast"), pollSeconds: 1))
     }
 
     func testConfigValidation() {
@@ -118,6 +143,33 @@ final class HardwareLogicTests: XCTestCase {
         let rs = [TempReading(key: "a", label: "a", celsius: 50),
                   TempReading(key: "b", label: "b", celsius: 77.5)]
         XCTAssertEqual(hottestCPU(rs)?.key, "b")
+    }
+
+    func testPowerPercentScale() {
+        XCTAssertEqual(rpmForPowerPercent(0, minRPM: 1500, maxRPM: 5500), 1500)
+        XCTAssertEqual(rpmForPowerPercent(25, minRPM: 1500, maxRPM: 5500), 2500)
+        XCTAssertEqual(rpmForPowerPercent(50, minRPM: 1000, maxRPM: 5000), 3000)
+        XCTAssertEqual(rpmForPowerPercent(100, minRPM: 1500, maxRPM: 5500), 5500)
+        XCTAssertEqual(rpmForPowerPercent(125, minRPM: 1500, maxRPM: 5500), 5500)
+        XCTAssertEqual(powerPercent(in: "25%"), 25)
+        XCTAssertEqual(powerPercent(in: " 0% "), 0)
+        XCTAssertNil(powerPercent(in: "max"))
+        XCTAssertNil(powerPercent(in: "150%"))
+        XCTAssertNil(powerPercent(in: "25"))
+        XCTAssertEqual(nearestPowerStep(targetRPM: 2500, minRPM: 1500, maxRPM: 5500), 25)
+        XCTAssertEqual(nearestPowerStep(targetRPM: 5500, minRPM: 1500, maxRPM: 5500), 100)
+        XCTAssertNil(nearestPowerStep(targetRPM: 1500, minRPM: 1500, maxRPM: 5500))
+    }
+
+    func testAutoPolicyFile() throws {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macfan-policy-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        XCTAssertTrue(readAutoPolicy(path: path), "a missing file means the temperature rule is on")
+        try writeAutoPolicy(enabled: false, path: path)
+        XCTAssertFalse(readAutoPolicy(path: path))
+        try writeAutoPolicy(enabled: true, path: path)
+        XCTAssertTrue(readAutoPolicy(path: path))
     }
 
     func testClamp() {

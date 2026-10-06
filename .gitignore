@@ -8,3 +8,5 @@ xcuserdata/
 keys.env
 *.key
 *.pem
+__pycache__/
+wifi-passwords.py

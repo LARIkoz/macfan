@@ -6,6 +6,12 @@ import SwiftUI
 // FanModel: all menu-bar state and control actions. Lives in a library
 // target so the real control code (not copies of it) is unit-tested.
 
+public enum FanControlMode: String, Sendable {
+    case mac
+    case power
+    case auto
+}
+
 public let loginItemLabel = "local.macfan.bar"
 public let daemonLabel = "local.macfan.daemon"
 public let daemonPlistPath = "/Library/LaunchDaemons/\(daemonLabel).plist"
@@ -136,31 +142,55 @@ public func appLaunchPath() -> String {
 public final class FanModel: ObservableObject {
     @Published public var menuTitle = "--"
     @Published public var statusLine = "reading…"
+    @Published public var readTemp = "--"
+    @Published public var readDetail = ""
+    /// Last power button the user pressed. Nil while macOS or auto-boost is in charge.
+    @Published public var powerLevel: Int? = nil
+    /// Temperature rule. Independent of a power hold until a mode button clears it.
+    @Published public var autoBoostOn = true
+    /// Exactly one of Mac / a power step / auto-boost. Mac clears the other two.
+    @Published public var controlMode: FanControlMode = .mac
+    private var didInferMode = false
     @Published public var pill = "···"
     @Published public var boosting = false
     @Published public var daemonRunning = false
     @Published public var loginItemOn = false
     @Published public var lastError = ""
-    @AppStorage("trigger") public var trigger = 80.0
+    @AppStorage("trigger") public var trigger = 70.0
     @AppStorage("releaseTemp") public var releaseTemp = 60.0
     @AppStorage("boostMinutes") public var boostMinutes = 2.0
     @AppStorage("boostRPMText") public var boostRPMText = "max"
-    @Published public var triggerText = "80"
+    @Published public var triggerText = "70"
     @Published public var releaseText = "60"
     @Published public var minutesText = "2"
     @Published public var rpmText = "max"
 
     private var smc: SMCConnection?
+    private var pushGeneration = 0
+    /// Samples since the menu-bar digit last changed. The daemon still
+    /// reads every second; this average is only what the bar shows.
+    private var pendingTemps: [Double] = []
+    private var titleTick = Date.distantPast
 
     public init() {
+        // Stock installs stored the old 80°C default. Move that one value
+        // to 70 once; a trigger the user typed (anything else) stays.
+        if !UserDefaults.standard.bool(forKey: "triggerPolicy70") {
+            if trigger == 80 { trigger = 70 }
+            UserDefaults.standard.set(true, forKey: "triggerPolicy70")
+        }
         triggerText = trimNum(trigger)
         releaseText = trimNum(releaseTemp)
         minutesText = trimNum(boostMinutes)
         rpmText = boostRPMText
+        pushAutoConfig()
         refresh()
         Task { [weak self] in
             while let self, !Task.isCancelled {
                 self.refresh()
+                // 2s samples, but the bar digit itself is published on a 5s
+                // gate inside refresh. Paid menu items that show a temperature
+                // settle on about 5s; 1–2s makes the degree flicker.
                 try? await Task.sleep(for: .seconds(2))
             }
         }
@@ -173,79 +203,206 @@ public final class FanModel: ObservableObject {
         if let v = Double(releaseText), v > 0, v < 120 { releaseTemp = v }
         if let v = Double(minutesText), v > 0, v <= 60 { boostMinutes = v }
         if !rpmText.isEmpty { boostRPMText = rpmText }
-        triggerText = trimNum(trigger)
-        releaseText = trimNum(releaseTemp)
-        minutesText = trimNum(boostMinutes)
-        rpmText = boostRPMText
+        // Assign only when the text actually changes. An unconditional write
+        // fires onChange, which schedules another push, forever.
+        let nextTrigger = trimNum(trigger)
+        let nextRelease = trimNum(releaseTemp)
+        let nextMinutes = trimNum(boostMinutes)
+        if triggerText != nextTrigger { triggerText = nextTrigger }
+        if releaseText != nextRelease { releaseText = nextRelease }
+        if minutesText != nextMinutes { minutesText = nextMinutes }
+        if rpmText != boostRPMText { rpmText = boostRPMText }
+        pushAutoConfig()
+    }
+
+    /// Typing fires this on each keystroke. The push waits until the field
+    /// has settled, so a half-typed "6" is not installed as the trigger.
+    public func scheduleSettingsPush() {
+        pushGeneration += 1
+        let generation = pushGeneration
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(700))
+            guard generation == self.pushGeneration else { return }
+            self.commitSettings()
+        }
+    }
+
+    /// The running daemon only notices a file. UserDefaults alone left the
+    /// launch arguments (70/60) in force while the menu already said 60/50.
+    private func pushAutoConfig() {
+        let env = ProcessInfo.processInfo.environment
+        if env["XCTestConfigurationFilePath"] != nil || env["XCTestSessionIdentifier"] != nil {
+            return
+        }
+        guard releaseTemp < trigger else {
+            lastError = "release must be below trigger"
+            return
+        }
+        if lastError == "release must be below trigger" { lastError = "" }
+        let config = AutoConfig(trigger: trigger, release: releaseTemp, minutes: boostMinutes, rpm: boostRPMText)
+        do {
+            try writeAutoConfig(config)
+        } catch {
+            lastError = "settings not saved: \(error)"
+        }
     }
 
     public func refresh() {
         if smc == nil { smc = try? SMCConnection() }
-        guard let smc else { statusLine = "no SMC"; return }
+        guard let smc else {
+            statusLine = "no SMC"
+            readTemp = "--"
+            readDetail = "no SMC"
+            return
+        }
         let cpu = (try? readCPUTemps(smc)) ?? []
         let fans = readFans(smc)
         boosting = fans.contains { $0.mode == "forced" }
         daemonRunning = daemonIsRunning()
+        autoBoostOn = daemonRunning && readAutoPolicy()
         loginItemOn = FileManager.default.fileExists(atPath: loginItemPlist().path)
         guard let h = hottestCPU(cpu) else {
             menuTitle = "--"
             statusLine = "no temp"
+            readTemp = "--"
+            readDetail = "no temp"
             pill = "···"
             return
         }
         let rpm = fans.isEmpty ? "no fans" : fans.map { String($0.actualRPM) }.joined(separator: "/") + " rpm"
+        if !didInferMode {
+            didInferMode = true
+            inferControlMode(fans)
+        }
+        let modeWord: String
+        switch controlMode {
+        case .mac: modeWord = "как в macOS"
+        case .power: modeWord = powerLevel.map { "\($0)%" } ?? "фикс"
+        case .auto: modeWord = "Авто"
+        }
+        pendingTemps.append(h.celsius)
+        let titleAge = Date().timeIntervalSince(titleTick)
+        if menuTitle == "--" || titleAge >= 5 {
+            let avg = pendingTemps.reduce(0, +) / Double(pendingTemps.count)
+            pendingTemps.removeAll()
+            titleTick = Date()
+            let shown = avg.rounded()
+            menuTitle = String(format: "%.0f", shown)
+            readTemp = String(format: "%.0f°", shown)
+        }
         statusLine = String(format: "%.1f°C %@ · %@", h.celsius, h.key, rpm)
-        menuTitle = String(format: "%@%.0f°", boosting ? "● " : "", h.celsius)
+        readDetail = "\(h.key) · \(rpm) · \(modeWord)"
         pill = boosting ? "● BOOSTING" : (daemonRunning ? "○ Auto · watching" : "○ Manual")
     }
 
-    /// Merge a privileged script's stderr into its stdout so failures
-    /// arrive with a diagnosis instead of a bare exit code.
-    private func runDiagnosed(_ script: String) -> (out: String, code: Int32) {
-        runPrivileged("{ \(script); } 2>&1")
+    private func inferControlMode(_ fans: [FanStatus]) {
+        if autoBoostOn {
+            controlMode = .auto
+            powerLevel = nil
+            return
+        }
+        if boosting {
+            controlMode = .power
+            if let fan = fans.first {
+                powerLevel = nearestPowerStep(targetRPM: fan.targetRPM, minRPM: fan.minRPM, maxRPM: fan.maxRPM)
+            }
+            return
+        }
+        controlMode = .mac
+        powerLevel = nil
     }
 
-    private func failure(_ what: String, _ r: (out: String, code: Int32)) {
-        let detail = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
-        lastError = detail.isEmpty
-            ? "\(what) failed (code \(r.code))"
-            : "\(what) failed: \(detail.prefix(200))"
+    /// Mac's own fan curve. Clears a power hold and turns auto-boost off.
+    public func selectDefault() {
+        lastError = ""
+        controlMode = .mac
+        powerLevel = nil
+        do { try writeAutoPolicy(enabled: false) }
+        catch { lastError = "policy: \(error)" }
+        if daemonIsRunning() {
+            do { _ = try sendManualRequest(action: "auto", rpm: "max", seconds: 0) }
+            catch { lastError = "\(error)" }
+        }
+        refresh()
+    }
+
+    /// Temperature rule only. Clears a power hold so the two don't stack.
+    public func selectAutoBoost() {
+        if controlMode == .auto {
+            selectDefault()
+            return
+        }
+        lastError = ""
+        commitSettings()
+        controlMode = .auto
+        powerLevel = nil
+        guard ensureDaemon() else { controlMode = .mac; refresh(); return }
+        do { _ = try sendManualRequest(action: "auto", rpm: "max", seconds: 0) }
+        catch { lastError = "\(error)"; controlMode = .mac; refresh(); return }
+        do { try writeAutoPolicy(enabled: true) }
+        catch { lastError = "policy: \(error)" }
+        refresh()
+    }
+
+    /// The root daemon is already allowed in sudoers. Buttons talk to it.
+    /// osascript would put up a password dialog on every click.
+    private func ensureDaemon() -> Bool {
+        if daemonIsRunning() { return true }
+        let r = sudoN("'\(daemonBinPath)' install-daemon --trigger \(trigger) --release \(releaseTemp) --minutes \(boostMinutes) --rpm \(boostRPMText)")
+        if r.code != 0 {
+            let detail = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
+            lastError = detail.isEmpty ? "daemon start failed (\(r.code))" : String(detail.prefix(200))
+            return false
+        }
+        return daemonIsRunning()
+    }
+
+    /// Hold this fraction of each fan's min…max. Turns Mac-standard and auto-boost off.
+    /// Pressing the active step again returns to Mac-standard.
+    public func setPower(_ percent: Int) {
+        if controlMode == .power && powerLevel == percent {
+            selectDefault()
+            return
+        }
+        lastError = ""
+        commitSettings()
+        controlMode = .power
+        powerLevel = percent
+        do { try writeAutoPolicy(enabled: false) }
+        catch { lastError = "policy: \(error)" }
+        guard ensureDaemon() else { controlMode = .mac; powerLevel = nil; refresh(); return }
+        do {
+            _ = try sendManualRequest(action: "boost", rpm: "\(percent)%", seconds: 0)
+        } catch {
+            controlMode = .mac
+            powerLevel = nil
+            lastError = "\(error)"
+        }
+        refresh()
     }
 
     public func boost() {
         lastError = ""
+        powerLevel = nil
         commitSettings()
-        if daemonRunning {
-            do {
-                _ = try sendManualRequest(action: "boost", rpm: boostRPMText, seconds: boostMinutes * 60)
-            } catch {
-                lastError = "\(error)"
-            }
-        } else {
-            var r = sudoN("'\(daemonBinPath)' boost --rpm \(boostRPMText)")
-            if r.code != 0 {
-                r = runDiagnosed("'\(siblingMacfan())' boost --rpm \(boostRPMText)")
-                if r.code != 0 { failure("boost", r) }
-            }
+        guard ensureDaemon() else { refresh(); return }
+        do {
+            _ = try sendManualRequest(action: "boost", rpm: boostRPMText, seconds: boostMinutes * 60)
+        } catch {
+            lastError = "\(error)"
         }
         refresh()
     }
 
     public func restoreAuto() {
         lastError = ""
+        powerLevel = nil
         commitSettings()
-        if daemonRunning {
-            do {
-                _ = try sendManualRequest(action: "auto", rpm: boostRPMText, seconds: 0)
-            } catch {
-                lastError = "\(error)"
-            }
-        } else {
-            var r = sudoN("'\(daemonBinPath)' auto")
-            if r.code != 0 {
-                r = runDiagnosed("'\(siblingMacfan())' auto")
-                if r.code != 0 { failure("auto", r) }
-            }
+        guard ensureDaemon() else { refresh(); return }
+        do {
+            _ = try sendManualRequest(action: "auto", rpm: boostRPMText, seconds: 0)
+        } catch {
+            lastError = "\(error)"
         }
         refresh()
     }
@@ -266,33 +423,19 @@ public final class FanModel: ObservableObject {
     public func toggleDaemon() {
         lastError = ""
         commitSettings()
-        if daemonRunning {
-            var r = sudoN("/bin/launchctl bootout system/\(daemonLabel)")
-            if r.code != 0 {
-                r = runDiagnosed(daemonRemoveScript())
-                if r.code != 0 { failure("daemon stop", r); refresh(); return }
-            } else {
-                _ = sudoN("/bin/rm -f \(daemonPlistPath)")
-                _ = sudoN("\(daemonBinPath) auto")
-            }
-        } else {
-            do {
-                if FileManager.default.fileExists(atPath: stagedBinaryPath) {
-                    try FileManager.default.removeItem(atPath: stagedBinaryPath)
-                }
-                try FileManager.default.copyItem(atPath: siblingMacfan(), toPath: stagedBinaryPath)
-            } catch {
-                lastError = "stage failed: \(error)"
-                refresh()
-                return
-            }
-            let user = NSUserName()
-            let r = runDiagnosed(daemonSetupScript(user: user, trigger: trigger,
-                                                   release: releaseTemp, minutes: boostMinutes, rpm: boostRPMText))
-            try? FileManager.default.removeItem(atPath: stagedBinaryPath)
-            if r.code != 0 { failure("daemon setup", r); refresh(); return }
-            let b = sudoN("/bin/launchctl bootstrap system \(daemonPlistPath)")
-            if b.code != 0 { failure("daemon bootstrap", b); refresh(); return }
+        // Stop pauses the temperature rule. It does not boot out the daemon
+        // and does not call `auto`, so a 25/50/75/100 hold keeps its RPM.
+        if daemonRunning && readAutoPolicy() {
+            do { try writeAutoPolicy(enabled: false) }
+            catch { lastError = "policy: \(error)" }
+            refresh()
+            return
+        }
+        do { try writeAutoPolicy(enabled: true) }
+        catch { lastError = "policy: \(error)" }
+        if !daemonRunning && !ensureDaemon() {
+            refresh()
+            return
         }
         refresh()
     }

@@ -1,5 +1,8 @@
 #!/bin/sh
-# Build a double-clickable MacFanBar.app (LSUIElement: menu-bar only, no dock).
+# Build MacFanBar.app (LSUIElement: menu bar only, no Dock icon).
+# Bundle id stays local.macfan.menu. local.macfan.bar is blocked by
+# Control Center (see lessons.md, 2026-10-05). Always launch this .app,
+# never .build/release/MacFanBar.
 set -eu
 cd "$(dirname "$0")"
 swift build -c release
@@ -14,13 +17,19 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
 <plist version="1.0">
 <dict>
   <key>CFBundleExecutable</key><string>MacFanBar</string>
-  <key>CFBundleIdentifier</key><string>local.macfan.bar</string>
-  <key>CFBundleName</key><string>MacFanBar</string>
+  <key>CFBundleIdentifier</key><string>local.macfan.menu</string>
+  <key>CFBundleName</key><string>MacFan</string>
+  <key>CFBundleDisplayName</key><string>MacFan</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>LSUIElement</key><true/>
+  <key>CFBundleVersion</key><string>0.1.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>
 EOF
+# Linker-signed binaries leave Info.plist unbound, so Control Center cannot
+# map the process to the bundle id and hides the menu-bar item.
+codesign --force --sign - "$APP/Contents/MacOS/macfan"
+codesign --force --sign - "$APP"
 echo "built $APP"

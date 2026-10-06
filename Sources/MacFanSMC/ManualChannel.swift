@@ -7,6 +7,62 @@ import Foundation
 
 public let manualRequestPath = "/tmp/macfan-request.json"
 public let manualResultPath = "/tmp/macfan-result.json"
+/// Menu writes this; the root daemon rereads it every poll. Launch arguments
+/// stay as the boot fallback for the gap before the menu is open.
+public let autoConfigPath = "/tmp/macfan-auto.json"
+/// "off" means the temperature rule is paused. Missing file means the rule is on.
+/// Stop auto-boost writes this. It must not be the same act as releasing a power hold.
+public let autoPolicyPath = "/tmp/macfan-policy"
+
+public func writeAutoPolicy(enabled: Bool, path: String = autoPolicyPath) throws {
+    try (enabled ? "on" : "off").write(toFile: path, atomically: true, encoding: .utf8)
+}
+
+public func readAutoPolicy(path: String = autoPolicyPath) -> Bool {
+    guard let raw = try? String(contentsOfFile: path, encoding: .utf8) else { return true }
+    return raw.trimmingCharacters(in: .whitespacesAndNewlines) != "off"
+}
+
+public struct AutoConfig: Codable, Equatable, Sendable {
+    public var trigger: Double
+    public var release: Double
+    public var minutes: Double
+    public var rpm: String
+    public init(trigger: Double, release: Double, minutes: Double, rpm: String) {
+        self.trigger = trigger
+        self.release = release
+        self.minutes = minutes
+        self.rpm = rpm
+    }
+}
+
+public func writeAutoConfig(_ config: AutoConfig, path: String = autoConfigPath) throws {
+    let enc = JSONEncoder()
+    enc.outputFormatting = [.sortedKeys]
+    try enc.encode(config).write(to: URL(fileURLWithPath: path), options: .atomic)
+}
+
+public func readAutoConfig(path: String = autoConfigPath) -> AutoConfig? {
+    guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
+    return try? JSONDecoder().decode(AutoConfig.self, from: data)
+}
+
+/// nil when the file cannot be a boost policy (release not below trigger,
+/// non-positive cap, or an RPM that is neither "max" nor a number).
+public func boostConfig(from file: AutoConfig, pollSeconds: TimeInterval) -> BoostConfig? {
+    let rpm: Double?
+    if file.rpm == "max" {
+        rpm = nil
+    } else if let n = Double(file.rpm), n > 0 {
+        rpm = n
+    } else {
+        return nil
+    }
+    guard file.minutes > 0 else { return nil }
+    return try? BoostConfig(triggerC: file.trigger, releaseC: file.release,
+                            maxBoostSeconds: file.minutes * 60,
+                            pollSeconds: pollSeconds, boostRPM: rpm).validated()
+}
 
 public struct ManualRequest: Sendable, Codable {
     public let id: String
