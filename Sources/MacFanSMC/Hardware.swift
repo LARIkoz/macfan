@@ -11,7 +11,23 @@ public struct TempSensor: Sendable {
 }
 
 public enum SensorCatalog {
-    public static let m1CPU: [TempSensor] = [
+    public static let m1BaseCPU: [TempSensor] = [
+        TempSensor(key: "Te0a", label: "CPU E-core 1"),
+        TempSensor(key: "Te3a", label: "CPU E-core 2"),
+        TempSensor(key: "Tp2a", label: "CPU P-core 1"),
+        TempSensor(key: "Tp3a", label: "CPU P-core 2"),
+        TempSensor(key: "Tp4a", label: "CPU P-core 3"),
+        TempSensor(key: "Tp5a", label: "CPU P-core 4"),
+        TempSensor(key: "Tp7a", label: "CPU P-core 5"),
+        TempSensor(key: "Tp8a", label: "CPU P-core 6"),
+        TempSensor(key: "Tp9a", label: "CPU P-core 7"),
+        TempSensor(key: "Tc0a", label: "CPU Core 1"),
+        TempSensor(key: "Tc7a", label: "CPU Core 2"),
+        TempSensor(key: "Tc8a", label: "CPU Core 3"),
+        TempSensor(key: "Tc9a", label: "CPU Core 4"),
+        TempSensor(key: "Tcaa", label: "CPU Core 5"),
+    ]
+    public static let m1ProMaxCPU: [TempSensor] = [
         TempSensor(key: "Tp09", label: "CPU E-core 1"),
         TempSensor(key: "Tp0T", label: "CPU E-core 2"),
         TempSensor(key: "Tp01", label: "CPU P-core 1"),
@@ -23,11 +39,14 @@ public enum SensorCatalog {
         TempSensor(key: "Tp0X", label: "CPU P-core 7"),
         TempSensor(key: "Tp0b", label: "CPU P-core 8"),
     ]
+    public static let m1CPU: [TempSensor] = m1ProMaxCPU + m1BaseCPU
     public static let m1GPU: [TempSensor] = [
         TempSensor(key: "Tg05", label: "GPU 1"),
         TempSensor(key: "Tg0D", label: "GPU 2"),
         TempSensor(key: "Tg0L", label: "GPU 3"),
         TempSensor(key: "Tg0T", label: "GPU 4"),
+        TempSensor(key: "Tg1b", label: "GPU alt 1"),
+        TempSensor(key: "Tg4b", label: "GPU alt 2"),
     ]
     public static let m2CPU: [TempSensor] = [
         TempSensor(key: "Tp1h", label: "CPU E-core 1"),
@@ -82,14 +101,14 @@ public enum SensorCatalog {
         if model.hasPrefix("Mac16") { return m3m4CPU + intelCPU }
         if model.hasPrefix("Mac15") || model.hasPrefix("Mac14") { return m3m4CPU + intelCPU }
         if model.hasPrefix("Mac13") { return m2CPU + intelCPU }
-        if model.hasPrefix("Mac12") || model.hasPrefix("MacBookPro18") || model.hasPrefix("MacBookAir10") {
+        if model.hasPrefix("Mac12") || model.hasPrefix("MacBookPro18") || model.hasPrefix("MacBookPro17") || model.hasPrefix("MacBookAir10") || model.hasPrefix("Macmini9") || model.hasPrefix("iMac21") {
             return m1CPU + intelCPU
         }
         return m1CPU + m2CPU + m3m4CPU + m5CPU + intelCPU
     }
 
     public static func gpuKeys(forModel model: String) -> [TempSensor] {
-        if model.hasPrefix("MacBookPro18") || model.hasPrefix("Mac12") || model.hasPrefix("MacBookAir10") {
+        if model.hasPrefix("MacBookPro18") || model.hasPrefix("MacBookPro17") || model.hasPrefix("Mac12") || model.hasPrefix("MacBookAir10") || model.hasPrefix("Macmini9") || model.hasPrefix("iMac21") {
             return m1GPU
         }
         return m1GPU
