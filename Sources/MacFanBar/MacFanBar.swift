@@ -167,7 +167,7 @@ final class MacFanDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-private func menuBarTemperatureImage(_ temp: String, frame: Int) -> NSImage {
+private func menuBarTemperatureImage(_ temp: String) -> NSImage {
     let font = NSFont.menuBarFont(ofSize: 0)
     let attrs: [NSAttributedString.Key: Any] = [
         .font: font,
@@ -190,19 +190,17 @@ private func menuBarTemperatureImage(_ temp: String, frame: Int) -> NSImage {
             width: fan,
             height: fan
         )
-        drawMiniFan(in: fanRect, frame: frame)
+        drawMiniFan(in: fanRect)
         return true
     }
     image.isTemplate = true
     return image
 }
 
-private func drawMiniFan(in rect: NSRect, frame: Int) {
+private func drawMiniFan(in rect: NSRect) {
     guard let ctx = NSGraphicsContext.current?.cgContext else { return }
     ctx.saveGState()
     ctx.translateBy(x: rect.midX, y: rect.midY)
-    // 12 frames per turn. Three blades, so a quarter-turn does not look identical.
-    ctx.rotate(by: CGFloat(frame) * .pi / 6)
     ctx.setFillColor(NSColor.black.cgColor)
     let radius = min(rect.width, rect.height) * 0.48
     let sweep = CGFloat.pi * 0.46
@@ -225,27 +223,18 @@ private func drawMiniFan(in rect: NSRect, frame: Int) {
     ctx.restoreGState()
 }
 
+/// Static on purpose: redrawing the mark 7 times a second while the fans were
+/// forced cost about 20% of a core (measured 2026-12-23).
 private struct MenuBarMark: View {
     let temp: String
-    let spinning: Bool
-    @State private var frame = 0
 
     var body: some View {
         // One bitmap: digits, then the fan. A separate symbol is promoted
         // to a full-height status icon on the left of the number.
-        Image(nsImage: menuBarTemperatureImage(temp, frame: spinning ? frame : 0))
+        Image(nsImage: menuBarTemperatureImage(temp))
             .renderingMode(.template)
             .fixedSize()
             .accessibilityLabel(temp == "--" ? "MacFan" : "\(temp) градусов")
-            .task(id: spinning) {
-                frame = 0
-                guard spinning else { return }
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .milliseconds(140))
-                    if Task.isCancelled { return }
-                    frame = (frame + 1) % 12
-                }
-            }
     }
 }
 
@@ -268,7 +257,7 @@ struct MacFanBarApp: App {
         MenuBarExtra {
             MenuView(model: model)
         } label: {
-            MenuBarMark(temp: model.menuTitle, spinning: model.boosting)
+            MenuBarMark(temp: model.menuTitle)
         }
         .menuBarExtraStyle(.window)
     }

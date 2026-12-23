@@ -23,7 +23,8 @@ the raw `MacFanBar` binary. See Open.
 The app to launch is `MacFanBar.app` in this directory. It has no Dock
 icon and no standalone window. The menu-bar mark is the whole-degree
 temperature plus a three-blade fan the height of the digits, on their
-right. The fan spins only while MacFan is forcing the fans. The name
+right. The mark never moves; the panel shows when MacFan is forcing the
+fans. The name
 MacFan appears only inside the panel.
 
 ```sh

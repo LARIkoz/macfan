@@ -97,8 +97,8 @@
      .app; `open` exiting 0 is normal. A fullscreen app (Orca here) covers
      the menu bar until the pointer touches the top edge. The mark is one
      template image: digits, then a three-blade fan the height of those
-     digits. A 5pt fan rasterizes into a caret. It spins only while a fan
-     is forced (12 frames, 140ms). A separate SF Symbol becomes a
+     digits. A 5pt fan rasterizes into a caret. It does not spin (since
+     2026-12-23). A separate SF Symbol becomes a
      full-height icon on the left. Verify with the item's AX position on
      menu bar 2 of process MacFanBar (y near -59, non-zero width) and a
      screenshot of the revealed bar, not with Control Center's own menu
@@ -107,3 +107,6 @@
   SMC temperature keys than M1 Pro/Max (MacBookPro18,x): Te0a/Te3a (E-cores),
   Tp2a..Tp9a (P-cores), Tc0a..Tcaa (Core dies) instead of Tp09/Tp0T/Tp01..Tp0b.
   Probing both sets keeps universal M1 coverage without model guesswork.
+- 2026-12-23: The spinning mark (12 frames, 140ms while fans are forced) cost
+  about 20% of a core around the clock on a busy Mac; the static one costs 2%.
+  Do not animate a MenuBarExtra label.
